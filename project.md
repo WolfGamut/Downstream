@@ -2,11 +2,15 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.3
+## Current build · Dev 0.4
+
+**Follow contours** bends downward sorting paths along local brightness changes. Open [Contours.downstream](examples/Contours.downstream) in **Project → Open project**. Compare the straight, edge-protected and curved variations at the same frame. A fourth variation shows Streak range, and the fifth is a downward two-image loop.
+
+**Order & length** offers a smoother range of lengths in place of random shortening and gaps. Projects with active 0.3 spacing settings keep their values under **Legacy spacing**. Use Clear to remove them and Undo to restore them.
 
 Phase 2 is complete. The main timing controls from Phase 3, the incoming-edge experiment from Phase 4 and local projects and variations from Phase 5 are available. Open [Incoming edges.downstream](<examples/Incoming edges.downstream>) from **Project → Open project** and restore its variations at the same point in the loop. [README.md](README.md) describes the controls.
 
-**Next experiment** is contour sorting. Start with a single adjustable amount on a copy of the current downward sort. Compare fine lines against Classic and the existing edge stops before adding further path controls. Keep project files and the current 1 px behavior working throughout.
+**Next experiment** is Fracture. Test whether wide ribbons can split into fine strands and regroup during a transition. Keep one stable pattern per animation, preserve literal 1 px sorting and compare with Classic and Follow contours before adding controls.
 
 ## The experience to protect
 
@@ -53,7 +57,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 
 | Experiment | Visual target |
 | --- | --- |
-| Contour sorting | Follow the curve of clouds, hair or mountain ridges. Control the balance between downward travel and following the photograph. Test paths along and across brightness contours. |
+| Contour sorting · available | Follow contours steers vertical paths sideways by up to one pixel per row. Evaluate across-contour paths and fully horizontal turns separately. |
 | Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
 | Gravity | Let light or dark areas lead the fall and influence nearby pixels. Test both directions of brightness priority. |
 | Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
@@ -75,6 +79,12 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 - [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.4
+
+- Classic matched the previous 1 px and 9 px frames byte for byte. Full-strength in-place sorts at peak with zero stagger preserved the source color counts on a landscape and a portrait fixture.
+- Tested curved paths for missing or duplicate pixels, hard restarts, transparent holes and other-image edge boundaries. Checked that the 0.3 example opens and that clearing its old spacing can be undone.
+- Decoded a six-second, 24 fps two-image MP4 at both clean holds and both transitions. A separate 6000 × 4000 in-place contour export completed and restored the preview. Further evaluation on real photos remains open.
 
 ## Verification for Dev 0.3
 

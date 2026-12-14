@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { clamp, timeline, distortionWindow, distortionAt, buildMap, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
+  const { clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
@@ -16,7 +16,7 @@
     cascade: {strength:.85, length:.3, width:1, stagger:.25},
     shred: {strength:1, length:.7, width:1, stagger:.55}
   };
-  const selectionDefaults = {lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0,
+  const selectionDefaults = {lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
     progressive:false, sortSeed:42, edgeStop:0, edgeSource:'self', minSaturation:0, useColor:false, targetColor:'#df824a', tolerance:.18};
   const defaults = { ...presets.cascade, ...selectionDefaults,
     movement:'down', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
@@ -34,7 +34,9 @@
     precision highp int;
     in vec2 uv;
     out vec4 color;
-    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask;
+    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB;
+    uniform bool curved;
+    uniform float contourAmount;
     uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent;
     uniform vec2 peakWindow;
     uniform float movementDelay;
@@ -127,6 +129,18 @@
       float light=smoothstep(.27,.73,dot(conveyor(coord,p),lumaWeights));
       return scope==4?light:1.0-light;
     }
+    // At each row BA maps photo column -> lane. RG maps lane -> photo
+    // column, with a run-break flag in the high bit. Walk the path at the
+    // interpolated row so halfway frames also follow the same contour.
+    float pathColumn(vec2 pair) {
+      vec2 bytes=floor(pair*255.0+.5);
+      return (mod(bytes.x,128.0)*256.0+bytes.y+.5)/size.x;
+    }
+    vec2 laneUV(vec2 q,bool arriving) {
+      if(!curved)return q;
+      vec4 path=arriving?texture(pathB,q):texture(pathA,q);
+      return vec2(pathColumn(path.ba),q.y);
+    }
     // A plain sort path is also the base under the spatial mask.
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
@@ -137,8 +151,14 @@
       float center = (left + min(left + sortWidth, size.x)) * 0.5 / size.x;
       float jitter = fract(sin(column*127.1+311.7)*43758.5453);
       float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(center*11.0))) * stagger;
+      // Delay adjacent columns smoothly when following contours. Independent
+      // per-column jitter would shear a curved path into vertical slivers.
+      if(curved){
+        float wave=.5+.23*sin(center*8.0)+.075*sin(center*21.0+1.8);
+        delay=mix(delay,wave*stagger,smoothstep(0.0,.24,contourAmount));
+      }
       float p = clamp((phase-delay)/(1.0-stagger),0.0,1.0);
-      if(sortGap>0.0 && coordinate.x*size.x >= left+sortWidth) p=phase;
+      if(!curved && sortGap>0.0 && coordinate.x*size.x >= left+sortWidth) p=phase;
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
       float localPhase=p;
@@ -153,12 +173,18 @@
       bool arriving = coordinate.y < p;
       float localY = arriving ? coordinate.y-p+1.0 : coordinate.y-p;
       vec2 localUV = vec2(coordinate.x, clamp(localY, 0.5/size.y, 1.0-0.5/size.y));
-      vec4 encoded = arriving ? texture(mapB, localUV) : texture(mapA, localUV);
+      vec2 lane=laneUV(localUV,arriving);
+      vec4 encoded = arriving ? texture(mapB, lane) : texture(mapA, lane);
       float sortedY = (encoded.r*255.0*256.0 + encoded.g*255.0)/65535.0;
       sortedY = (sortedY*(size.y-1.0)+0.5)/size.y;
       // Interpolate sampling coordinates, creating streaks without a color crossfade.
       float sampledY = mix(localUV.y, sortedY, strength*envelope);
       vec2 sampleUV = vec2(coordinate.x, clamp(sampledY,0.5/size.y,1.0-0.5/size.y));
+      if(curved && encoded.b>.5){
+        vec2 point=vec2(lane.x,sampleUV.y);
+        vec4 path=arriving?texture(pathB,point):texture(pathA,point);
+        sampleUV.x=pathColumn(path.rg);
+      }
       return photo(sampleUV,arriving);
     }
     vec3 flowSample(vec2 coordinate, float phase) {
@@ -291,7 +317,8 @@
         float p=travelAt(progress);
         vec2 q=vec2(uv.x,fract(uv.y-p));
         vec3 base=photo(q,uv.y<p);
-        float eligible=uv.y<p?texture(mapB,q).b:texture(mapA,q).b;
+        vec2 lane=laneUV(q,uv.y<p);
+        float eligible=uv.y<p?texture(mapB,lane).b:texture(mapA,lane).b;
         if(maskSort)eligible*=region(uv,p);
         color=vec4(mix(vec3(dot(base,lumaWeights)*.24),mix(base,vec3(.13,.76,.83),.33),eligible),1.0);
         return;
@@ -404,9 +431,9 @@
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask'];
-  const flags=['classicEase','showRange','bypass','inPlace','independent'];
-  const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','sortGap','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
+  const flags=['classicEase','showRange','bypass','inPlace','independent','curved'];
+  const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -482,13 +509,16 @@
     return useOtherEdges() ? state.frames[1-index].data.data : undefined;
   }
   function rebuildMaps(mapped=null) {
-    state.maps.forEach(map=>gl.deleteTexture(map));
+    state.maps.forEach(map=>{
+      gl.deleteTexture(map.sort);
+      if(map.path)gl.deleteTexture(map.path);
+    });
     state.maps=state.frames.map((frame,index)=>{
-      const map=mapped?mapped[index]:buildMap(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
+      const {map,paths}=mapped?mapped[index]:buildSort(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
       let count=0;
       for(let i=2;i<map.length;i+=4)count+=map[i]===255;
       frame.eligible=count/(map.length/4);
-      return texture(map,canvas.width,canvas.height);
+      return {sort:texture(map,canvas.width,canvas.height),path:paths?texture(paths,canvas.width,canvas.height):null};
     });
     updateSortNotice();
     scheduleThumbnails();
@@ -501,6 +531,9 @@
     previewWorkers.forEach(worker=>worker.terminate());
     previewWorkers=[];pendingMaps=null;remapAgain=false;
   }
+  function workerResult({map,paths}){
+    return {map:new Uint8Array(map),paths:paths?new Uint8Array(paths):null};
+  }
   function scheduleMaps() {
     if(pendingMaps){remapAgain=true;return;}
     const maps=pendingMaps=[];
@@ -512,7 +545,7 @@
         worker.onmessage=event=>{
           if(pendingMaps!==maps)return;
           if(event.data.error){flushMaps();return;}
-          maps[index]=new Uint8Array(event.data.map);
+          maps[index]=workerResult(event.data);
           if(--remaining)return;
           pendingMaps=null;
           if(remapAgain){remapAgain=false;scheduleMaps();}
@@ -545,7 +578,11 @@
     gl.uniform1i(uniforms.bypass,Number(preview&&!!state.comparing));
     gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&!!state.showRange));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
-    [a.texture,b.texture,state.maps[frame.outgoing],state.maps[frame.incoming],state.easingTexture,a.field,b.field,maskTexture].forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
+    const ma=state.maps[frame.outgoing],mb=state.maps[frame.incoming];
+    gl.uniform1i(uniforms.curved,Number(!!ma.path));
+    gl.uniform1f(uniforms.contourAmount,settings.contour);
+    [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort]
+      .forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,settings.strength);
     gl.uniform1f(uniforms.stagger,staggerAmount());
@@ -923,7 +960,7 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation'];
+  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength'];
   const pixelsField=id=>id==='width'||id==='gap';
   const sortHistory=[],sortFuture=[];
   const sortValues=()=>Object.fromEntries([...Object.keys(presets.cascade),...Object.keys(selectionDefaults)].map(k=>[k,settings[k]]));
@@ -958,14 +995,16 @@
     strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
     length:'Maximum length of a sorted run as a percentage of the image height.',
     width:'Columns that sort and travel together. 1 px is one column at any output size.',
-    stagger:'Delay neighboring groups of columns during travel.',
+    stagger:'Delay columns during travel. Curved paths use a smooth wave of delays.',
     lower:'Protect pixels darker than this brightness.',
     upper:'Protect pixels brighter than this brightness.',
+    contour:'Bend sorting paths along image contours. At 0% streaks stay vertical.',
     edgeStop:'Split streaks at color or opacity changes. Higher values detect finer edges.',
     minSaturation:'Leave neutral and muted pixels out of the sort.',
     tolerance:'Include more colors around the target. 0% matches exactly.',
-    gap:'Leave this many unsorted columns between bands.',
-    variation:'Shorten individual runs by up to this amount using a fixed pattern.'
+    gap:'Leave clean columns between streaks. At width 1 and gap 1 this alternates every column.',
+    variation:'0.3 random shortening. Reduce to zero to remove it.',
+    minLength:'Set the shortest streak as a percentage of the photo height. Neighboring streaks vary together.'
   };
   function fillRange(input){
     const fraction=(Number(input.value)-Number(input.min))/(Number(input.max)-Number(input.min));
@@ -996,7 +1035,14 @@
     const noMotion=!settings.strength&&($('stagger').disabled||!settings.stagger);
     $('width').disabled=$('gap').disabled=noMotion;
     $('progressive').setAttribute('aria-pressed',String(settings.progressive));
-    $('patternRow').hidden=!settings.strength||(!settings.variation&&(!settings.progressive||settings.strength===1));
+    $('patternRow').hidden=!settings.strength||(!settings.variation&&!settings.minLength&&(!settings.progressive||settings.strength===1));
+    $('variation').closest('label').hidden=!settings.variation;
+    $('minLength').closest('label').hidden=!!settings.variation;
+    const range=settings.minLength?Math.round(settings.minLength*100)+'–'+Math.round(settings.length*100)+'%':'Off';
+    $('minLengthValue').textContent=range;
+    $('minLength').setAttribute('aria-valuetext',range);
+    $('gap').closest('label').hidden=!settings.gap;
+    $('legacySpacing').hidden=!settings.gap&&!settings.variation;
     $('targetColor').value=settings.targetColor;
     $('pickB').hidden=!state.two;
     $('tolerance').closest('label').hidden=!settings.useColor;
@@ -1004,19 +1050,21 @@
     $('edgeSource').value=settings.edgeSource;
     for(const id of ['useColor','descending','mirror'])$(id).checked=settings[id];
     $('sortKey').value=settings.key;
-    $('orderHint').textContent=[$('sortKey').selectedOptions[0].textContent,settings.descending?'↓':'↑',settings.mirror?'· Mirror':''].join(' ');
+    const legacy=settings.gap||settings.variation;
+    $('orderHint').textContent=legacy?'Legacy spacing':[$('sortKey').selectedOptions[0].textContent,settings.descending?'↓':'↑',settings.mirror?'· Mirror':''].join(' ');
   }
   function refreshSort(remap,restoring=false){
+    $('minLength').max=Math.max(1,Math.round(settings.length*100)-1);
     for(const id of sortFields){
       const value=pixelsField(id)?settings[id]:Math.round(settings[id]*100);
       $(id).value=value;
       $(id+'Value').textContent=value+(pixelsField(id)?' px':'%');
       fillRange($(id));
     }
-    for(const id of ['length','sortKey','descending','mirror','variation'])$(id).disabled=settings.strength===0;
+    for(const id of ['length','sortKey','descending','mirror','variation','contour','minLength'])$(id).disabled=settings.strength===0;
     updateSelectionFields();updatePeakMarkers();
     document.querySelectorAll('[data-preset]').forEach(button=>{
-      const match=!settings.progressive&&Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
+      const match=!settings.progressive&&!settings.contour&&!settings.minLength&&Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
       button.classList.toggle('selected',match);button.setAttribute('aria-pressed',String(match));
     });
     updateSortNotice();
@@ -1029,13 +1077,18 @@
     $(id).closest('.slider-field').title=sortTitles[id]+' Double-click to reset.';
     $(id).addEventListener('input',()=>{
       settings[id]=Number($(id).value)/(pixelsField(id)?1:100);
+      if(id==='length')settings.minLength=Math.min(settings.minLength,(Number($(id).value)-1)/100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&(id==='stagger'||(id==='strength'&&!settings.progressive)))showRange(false);
+      if(state.showRange&&(id==='stagger'||id==='contour'||(id==='strength'&&!settings.progressive)))showRange(false);
       refreshSort(id!=='stagger'&&(id!=='strength'||settings.progressive));
     });
     $(id).addEventListener('change',commitSort);
-    $(id).ondblclick=()=>{settings[id]=defaults[id];commitSort();refreshSort(true);};
+    $(id).ondblclick=()=>{
+      settings[id]=defaults[id];
+      if(id==='length')settings.minLength=0;
+      commitSort();refreshSort(true);
+    };
   }
   for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor']){
     $(id).onchange=()=>{
@@ -1047,6 +1100,10 @@
   }
   $('progressive').onclick=()=>{
     settings.progressive=!settings.progressive;
+    commitSort();refreshSort(true);
+  };
+  $('clearSpacing').onclick=()=>{
+    settings.gap=settings.variation=0;
     commitSort();refreshSort(true);
   };
   $('shuffleSort').onclick=()=>{
@@ -1085,7 +1142,7 @@
     if(state.picking!==null&&!event.target.closest('#preview,#pickA,#pickB'))stopPicking();
   },true);
   document.querySelectorAll('[data-preset]').forEach(button=>button.onclick=()=>{
-    Object.assign(settings,presets[button.dataset.preset],{progressive:false});
+    Object.assign(settings,presets[button.dataset.preset],{progressive:false,contour:0,minLength:0});
     if(state.showRange)showRange(false);
     commitSort();refreshSort(true);
   });
@@ -1760,7 +1817,7 @@
       const finish=(error,map)=>{worker.terminate();job.controller.signal.removeEventListener('abort',abort);error?reject(error):resolve(map);};
       const abort=()=>finish(new DOMException('Export cancelled','AbortError'));
       job.controller.signal.addEventListener('abort',abort,{once:true});
-      worker.onmessage=event=>finish(event.data.error?new Error(event.data.error):null,event.data.map);
+      worker.onmessage=event=>finish(event.data.error?new Error(event.data.error):null,workerResult(event.data));
       worker.onerror=()=>finish(new Error('Could not prepare full-resolution sorting. Try a smaller export size.'));
       const buffers=[data.data.buffer];
       if(guide)buffers.push(guide.buffer);
@@ -1789,9 +1846,12 @@
         const data=fitImage(state.images[i],config.width,config.height);
         const image=texture(data.data,config.width,config.height);job.textures.push(image);frames.push({texture:image,field:job.previous.frames[i].field});
         const guide=useOtherEdges()?fitImage(state.images[1-i],config.width,config.height).data:undefined;
-        const map=await buildExportMap(job,data,config,options,guide);
+        const {map,paths}=await buildExportMap(job,data,config,options,guide);
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
-        const mapped=texture(new Uint8Array(map),config.width,config.height);job.textures.push(mapped);maps.push(mapped);
+        const sort=texture(map,config.width,config.height);job.textures.push(sort);
+        const path=paths?texture(paths,config.width,config.height):null;
+        if(path)job.textures.push(path);
+        maps.push({sort,path});
       }
       // Do not abort session creation: receive its ID so even a concurrent cancel can clean it up.
       const response=await exportRequest(job,'',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)},false);

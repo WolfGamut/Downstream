@@ -224,15 +224,120 @@
     let h = max === r ? (g - b) / d : max === g ? 2 + (b - r) / d : 4 + (r - g) / d;
     return (h + 6) % 6;
   }
+  // Smooth the orientation of nearby edges, ignoring whether a boundary
+  // goes from light to dark or the other way around. Work on a small grid
+  // so a large export follows the same features as the preview.
+  function contourField(pixels, width, height, amount) {
+    const cell = Math.max(1, Math.ceil(Math.max(width,height) / 256));
+    const w = Math.ceil(width / cell), h = Math.ceil(height / cell);
+    const luma = new Float32Array(w*h);
+    for (let y=0; y<height; y++) {
+      const row = Math.floor(y/cell)*w;
+      for (let x=0; x<width; x++) {
+        const i = (y*width+x)*4;
+        luma[row+Math.floor(x/cell)] += (.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2])*pixels[i+3]/255;
+      }
+    }
+    for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+      luma[y*w+x] /= Math.min(cell,width-x*cell)*Math.min(cell,height-y*cell);
+    }
+    // A tangent (vx,1) minimizes the change dx*vx + dy along the path.
+    // A vertical bias stabilizes flat areas and nearly horizontal edges.
+    const xx = new Float32Array(w*h), xy = new Float32Array(w*h);
+    for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+      const i=y*w+x;
+      const dx=luma[i+(x<w-1?1:0)]-luma[i-(x?1:0)];
+      const dy=luma[i+(y<h-1?w:0)]-luma[i-(y?w:0)];
+      xx[i]=dx*dx+.075*dy*dy;
+      xy[i]=-dx*dy;
+    }
+    const scratch=new Float32Array(w*h);
+    function blur(field,radius) {
+      for (let y=0; y<h; y++) {
+        let sum=0;
+        for (let x=-radius; x<w; x++) {
+          if(x+radius<w)sum+=field[y*w+x+radius];
+          if(x>radius)sum-=field[y*w+x-radius-1];
+          if(x>=0)scratch[y*w+x]=sum/(1+Math.min(radius,x)+Math.min(radius,w-1-x));
+        }
+      }
+      for (let x=0; x<w; x++) {
+        let sum=0;
+        for (let y=-radius; y<h; y++) {
+          if(y+radius<h)sum+=scratch[(y+radius)*w+x];
+          if(y>radius)sum-=scratch[(y-radius-1)*w+x];
+          if(y>=0)field[y*w+x]=sum/(1+Math.min(radius,y)+Math.min(radius,h-1-y));
+        }
+      }
+    }
+    const radius=Math.max(1,Math.round(Math.min(w,h)/36));
+    for (const field of [xx,xy]) { blur(field,radius); blur(field,radius); }
+    for(let i=0;i<xy.length;i++)xy[i]=amount*clamp(xy[i]/(xx[i]+1.8),-1,1);
+    return {slope:xy,w,h,cell};
+  }
+
+  // Store both directions of the lookup. Slots that end at an edge
+  // restart at an uncovered pixel and set bit 15, splitting the sort run.
+  function buildPaths(pixels,width,height,amount) {
+    const {slope,w,h,cell}=contourField(pixels,width,height,amount);
+    const paths=new Uint8Array(width*height*4);
+    const owner=new Int32Array(width), free=new Int32Array(width);
+    const velocity=new Float32Array(w);
+    for(let x=0;x<width;x++){
+      paths[4*x]=paths[4*x+2]=x>>8;
+      paths[4*x+1]=paths[4*x+3]=x&255;
+    }
+    for(let y=1;y<height;y++){
+      const v=clamp(y/cell-.5,0,h-1), top=Math.floor(v), bottom=Math.min(top+1,h-1);
+      // A common low-discrepancy threshold turns fractional slopes into
+      // integer steps. Neighboring paths generally take the step together.
+      const threshold=(.5+y*.61803398875)%1;
+      for(let i=0;i<w;i++){
+        velocity[i]=slope[top*w+i]+(slope[bottom*w+i]-slope[top*w+i])*(v-top);
+      }
+      owner.fill(-1);
+      let unused=0;
+      for(let x=0;x<width;x++){
+        const above=((y-1)*width+x)*4;
+        const lane=(paths[above+2]<<8)|paths[above+3];
+        const u=clamp((x+.5)/cell-.5,0,w-1), left=Math.floor(u);
+        const right=Math.min(left+1,w-1);
+        const dx=velocity[left]+(velocity[right]-velocity[left])*(u-left);
+        const step=Math.floor(dx+threshold);
+        const dest=x+step;
+        if(dest<0||dest>=width||owner[dest]!==-1){
+          free[unused++]=lane;
+          continue;
+        }
+        owner[dest]=lane;
+      }
+      let next=0;
+      for(let x=0;x<width;x++){
+        const start=owner[x]===-1;
+        const lane=start?free[next++]:owner[x];
+        const at=(y*width+lane)*4, inverse=(y*width+x)*4;
+        paths[inverse+2]=lane>>8;paths[inverse+3]=lane&255;
+        paths[at]=(x>>8)|(start?128:0);paths[at+1]=x&255;
+      }
+    }
+    return paths;
+  }
+  function pathX(paths,index) {
+    return ((paths[4*index]&127)<<8) | paths[4*index+1];
+  }
+  function buildSort(pixels,width,height,options,guide) {
+    const paths=options.contour>0 ? buildPaths(pixels,width,height,options.contour) : null;
+    const map=buildMap(pixels,width,height,options,guide,paths);
+    return {map,paths};
+  }
   // Edge breaks sit BETWEEN two rows. Neither pixel has to be discarded.
-  function boundary(pixels, i, rowBytes, threshold) {
-    const above = i - rowBytes;
+  function boundary(pixels, i, above, threshold) {
     return Math.abs(pixels[i] - pixels[above]) > threshold ||
       Math.abs(pixels[i+1] - pixels[above+1]) > threshold ||
       Math.abs(pixels[i+2] - pixels[above+2]) > threshold ||
       Math.abs(pixels[i+3] - pixels[above+3]) > threshold;
   }
-  function buildMap(pixels, width, height, options, guide = pixels) {
+  function buildMap(pixels, width, height, options, guide = pixels, paths = null) {
     const map = new Uint8Array(width * height * 4);
     const lo = options.lower * 255, hi = options.upper * 255;
     const amount = options.progressive ? clamp(options.strength ?? 1) : 1;
@@ -244,6 +349,7 @@
     const radius2 = 3 * (255 * (options.tolerance ?? 1)) ** 2;
     const seed = options.sortSeed ?? 42;
     const variation = options.variation || 0;
+    const minimum = options.minLength ? Math.max(2, Math.round(limit * options.minLength/options.length)) : 0;
     const gap = options.gap || 0;
     const bandWidth = clamp(Math.round(options.width || 1), 1, width);
     const keys = new Float32Array(height);
@@ -285,19 +391,23 @@
         let count = 0;
         keys[y] = 0;
         for (let column = x; column < bandEnd; column++) {
-          const i = (y * width + column) * 4;
+          const slot = y * width + column;
+          const at = slot * 4;
+          const i = paths ? (y * width + pathX(paths,slot))*4 : at;
           const brightness = .2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2];
           if (brightness < lo || brightness > hi || pixels[i + 3] === 0) continue;
           const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
           if (options.minSaturation && colorKey(r,g,b,'saturation') < options.minSaturation) continue;
           if (options.useColor && (r-tr)**2 + (g-tg)**2 + (b-tb)**2 > radius2) continue;
-          if (y && ((edgeThreshold < 255 && boundary(guide, i, width*4, edgeThreshold)) ||
-                    (amount < 1 && boundary(pixels, i, width*4, softThreshold)))) {
-            map[i+3] = 1; // Temporary break flag, replaced with opaque alpha below.
+          const above = paths && y ? ((y-1)*width + pathX(paths,slot-width))*4 : i-width*4;
+          if (y && ((paths && (paths[at] & 128)) ||
+                    (edgeThreshold < 255 && boundary(guide, i, above, edgeThreshold)) ||
+                    (amount < 1 && boundary(pixels, i, above, softThreshold)))) {
+            map[at+3] = 1; // Temporary break flag, replaced with opaque alpha below.
             if (bandWidth > 1) shared = false;
           }
           keys[y] += options.key === 'brightness' ? brightness : colorKey(r,g,b,options.key);
-          map[i + 2] = 255;
+          map[at + 2] = 255;
           count++;
         }
         if (count) {
@@ -310,16 +420,25 @@
       // column's runs. Identical masks need just one permutation for the band.
       order.subarray(0, rows).sort(compare);
       const step = shared ? bandEnd - x : 1;
+      // Smooth the length across nearby lanes. The random knots do not
+      // move as the user adjusts the length, and the seed survives scrubbing.
+      const knot = x / Math.max(3*bandWidth,width/24);
+      const left = Math.floor(knot), blend = smooth(knot-left);
+      function variedLength(run) {
+        const a=seededNoise(seed+run*97,left), b=seededNoise(seed+run*97,left+1);
+        return Math.round(minimum+(limit-minimum)*(a+(b-a)*blend));
+      }
       const firstLength = Math.max(2, limit - ((bandIndex * 37) % limit));
       for (let column = x; column < bandEnd; column += step) {
-        let y = 0, length = firstLength;
+        let y = 0, length = firstLength, run = 0;
         while (y < height) {
           if (!map[(y * width + column) * 4 + 2]) {
             runStart[y++] = -1;
             continue;
           }
           const start = y;
-          if (variation) {
+          if (minimum) length=variedLength(run++);
+          else if (variation) {
             const noise = seededNoise(seed + bandIndex, start);
             length = Math.max(2, Math.round(length * (1 - variation * noise)));
           }
@@ -373,8 +492,9 @@
     const s=edit.settings;
     requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
       .every(key=>typeof s[key] === 'boolean'));
-    requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','glitchAmount',
+    requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
       'focusX','focusY','glitchDensity',...GLITCH_FIELDS].every(key=>between(s[key])));
+    requireValue(between(s.minLength,0,Math.round(s.length*100-1)/100) && (!s.minLength||!s.variation));
     requireValue(s.lower < s.upper && between(s.length,.03,.8) && between(s.stagger,0,.65) &&
       integer(s.width,1,64) && integer(s.gap,0,48) && integer(s.sortSeed,0,0x7fffffff) &&
       between(s.duration,.5,20) && between(s.hold,0,10) && between(s.peakAt,.05,.95) &&
@@ -436,6 +556,15 @@
     requireValue(integer(size,1,MAX_HEADER));
     let offset=prefixSize+size;
     const meta=JSON.parse(await file.slice(prefixSize,offset).text());
+    // Version 1 files created in 0.3 have only the straight path.
+    if(list(meta?.variations,MAX_VARIATIONS)){
+      for(const edit of [meta.current,...meta.variations]){
+        if(edit?.settings && typeof edit.settings==='object'){
+          if(edit.settings.contour===undefined)edit.settings.contour=0;
+          if(edit.settings.minLength===undefined)edit.settings.minLength=0;
+        }
+      }
+    }
     validateProject(meta);
     const sources=meta.images.map(({name,type,size})=>{
       const image=size?file.slice(offset,offset+size,type):null;
@@ -445,7 +574,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

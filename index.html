@@ -81,6 +81,7 @@
         <label class="slider-field"><span>Streak length <output id="lengthValue">30%</output></span><input id="length" type="range" min="3" max="80" step="1" value="30"></label>
         <label class="slider-field"><span>Sort width <output id="widthValue">1 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="1"></label>
         <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
+        <label class="slider-field"><span>Follow contours <output id="contourValue"></output></span><input id="contour" aria-label="Follow contours" type="range" min="0" max="100" value="0"></label>
         <p class="help notice" id="sortNotice" role="status" hidden></p>
         <details class="advanced" id="selection">
           <summary>Selection <span id="rangeHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
@@ -111,15 +112,19 @@
         </div>
         </details>
         <details class="advanced" id="ordering">
-          <summary>Order &amp; spacing <span id="orderHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
+          <summary>Order &amp; length <span id="orderHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
           <label class="select-field">Sort by<select id="sortKey"><option value="brightness">Brightness</option><option value="hue">Hue</option><option value="saturation">Saturation</option></select></label>
           <div class="order-options">
             <label class="check-field"><input id="descending" type="checkbox">Descending</label>
             <label class="check-field" title="Fill each streak from both ends toward the center"><input id="mirror" type="checkbox">Mirror</label>
           </div>
-          <label class="slider-field"><span>Gap <output id="gapValue"></output></span><input id="gap" aria-label="Gap" type="range" min="0" max="48" value="0"></label>
-          <label class="slider-field"><span>Length variation <output id="variationValue"></output></span><input id="variation" aria-label="Length variation" type="range" min="0" max="100" value="0"></label>
-          <div class="select-field" id="patternRow" hidden><span>Pattern</span><button id="shuffleSort" class="button quiet" title="Change the progressive and length variation pattern">Shuffle</button></div>
+          <label class="slider-field"><span>Streak range <output id="minLengthValue"></output></span><input id="minLength" aria-label="Streak range" type="range" min="0" max="29" value="0"></label>
+          <div id="legacySpacing" hidden>
+            <div class="select-field"><span>Legacy spacing</span><button class="button quiet" id="clearSpacing">Clear</button></div>
+            <label class="slider-field"><span>Unsorted columns <output id="gapValue"></output></span><input id="gap" aria-label="Unsorted columns" type="range" min="0" max="48" value="0"></label>
+            <label class="slider-field"><span>Random shortening <output id="variationValue"></output></span><input id="variation" aria-label="Random shortening" type="range" min="0" max="100" value="0"></label>
+          </div>
+          <div class="select-field" id="patternRow" hidden><span>Pattern</span><button id="shuffleSort" class="button quiet" title="Change the progressive and streak length pattern">Shuffle</button></div>
         </details>
       </section>
       <section class="control-section timing-section">

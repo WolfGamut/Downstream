@@ -1,4 +1,4 @@
-# Downstream Dev 0.3
+# Downstream Dev 0.4
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -11,10 +11,16 @@ The app runs locally with Node.js and a browser supporting WebGL 2. No package i
 - **Add** saves a named variation in this session. Restore it from the Project menu. The 24 available slots share the current photos, so replacing A or B replaces it for every variation. Save a separate project before changing photos to preserve the previous set.
 - **Restore previous edit** switches back after opening a project, restoring a variation or removing one. This one-step recovery stays in memory. Importing a replacement image clears it. Save again to keep your changes. Undo stacks and export options are session controls.
 
+## Try contour sorting
+
+Open [Contours.downstream](examples/Contours.downstream) in **Project → Open project**. The file opens at peak distortion. Compare **Straight**, **Protect edges** and **Follow contours** in the Project menu. They use the same image, time, 1 px width and zero stagger. **Streak range** demonstrates softer changes in length. Restore **Downward loop** and press Play for a two-photo transition.
+
+For your own image, start with **Movement → In place**, **Column stagger → 0%** and **Peak**. Raise **Follow contours** from 0% to 80% and look at a sloping edge or a curve. Add movement once you like the shapes.
+
 ## Classic
 
 1. Choose an image in the side panel or drop it onto the preview. Drop two images together or select **Two images** to make an A → B → A loop. B is center-cropped to match A if needed.
-2. Try **Soft**, **Classic** or **Strong** to adjust the four sorting controls as a group and turn off Progressive. These presets preserve your selection, sort key, timing and effects.
+2. Try **Soft**, **Classic** or **Strong** to adjust the four original sliders together and turn off Progressive, Follow contours and Streak range. These presets preserve your selection, sort key, timing and effects.
 3. Click **Peak** to pause at the chosen peak of the current transition. Click again to restore the previous time and playback state. Editing on a paused hold opens Peak automatically.
 4. Hold **Compare** to see the images moving without sorting, stagger, masks or effects at the same point on the timeline.
 5. Scrub to pause. Space toggles playback. The arrow keys step by 1/30 second when a form control is not focused. Gray sections of the timeline are holds. Colored sections are travel.
@@ -30,9 +36,15 @@ Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger 
 | Progressive | As Distortion rises, more sections of the image sort, streaks lengthen, soft edge stops release and stagger increases. At 100% it reaches the manual settings. |
 | Streak length | Caps each sorted run as a fraction of the image height. |
 | Sort width | Groups 1–64 columns for sorting and stagger. The value counts pixels in each rendered frame. A 1 px sort stays one column wide in a full-resolution export. |
-| Column stagger | Delays groups of columns while the image moves down. |
+| Column stagger | Delays groups of columns during travel. With Follow contours enabled, neighboring delays become smoother to keep the curves visible. |
+| Follow contours | Steers each downward sorting path along the photo's local brightness contours. At 0% the original vertical sort and stagger are unchanged. Flat regions still sort vertically. |
 | Selection | Combines brightness, saturation, transparency, target color and edge stops. Region controls where the effect appears. |
-| Order & spacing | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. Gap leaves unsorted columns between groups. Length variation shortens runs by a repeatable amount. Shuffle changes the pattern for variation and partial Progressive coverage. |
+| Order & length | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. |
+| Streak range | Sets the lower end of a length range. The upper end is the main Streak length slider. Nearby paths get similar lengths. Shuffle changes this pattern and any partial Progressive coverage. At Off, use Classic lengths. |
+
+The percentages are relative to image height. A range of **8–30%** gives neighboring streaks target lengths between 8% and 30%. Image borders, path breaks, selection and edge stops can shorten them. Progressive scales the range with Distortion.
+
+**Legacy spacing** only appears for projects with the old settings active. Gap left whole columns unsorted, which produced alternating lines at 1 px. Length variation shortened runs independently. Use **Order & length → Clear** to remove both. Undo restores them.
 
 Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
@@ -62,7 +74,7 @@ Effects start off. Open **Experimental** to see six thumbnails rendered from you
 
 - **Save frame** downloads a PNG at preview resolution, up to 960 pixels on the long edge.
 - **Export video** defaults to MP4 with H.264 at image A's original resolution. WebM with VP9, 24/30/60 fps, two quality levels and smaller dimensions are available. Odd image sizes are padded by one pixel as needed for encoding.
-- Export regenerates the sort at the requested size and renders every frame. The preview fits the window, so a preview pixel can span several screen pixels. Larger exports have more columns at the same sort width, and can look finer than the preview. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
+- Export regenerates the sort at the requested size and renders every frame. The preview fits the window, so a preview pixel can span several screen pixels. Larger exports have more columns at the same sort width, and can look finer than the preview. Contours are traced again at export resolution, so their exact paths can change. They need one extra four-byte texture per pixel per photo. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
 - The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary videos. A fresh Git checkout needs the same verified distribution in the tools folder.
 - Export uses a same-origin loopback service with a session token. Temporary files in `.exports/` are removed after completion or cancellation. Abandoned jobs expire after 15 minutes while the server is running. Abrupt shutdowns can leave files behind.
 
