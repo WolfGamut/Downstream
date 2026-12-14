@@ -120,12 +120,12 @@
     // A plain sort path is also the base under the spatial mask.
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
-      // Classic sorts individual columns, but their motion has a five-pixel cadence.
-      // Preserve the prototype's phase pattern independently of the effects seed.
-      float laneWidth = max(5.0*pixelScale, sortWidth);
-      float column = floor(coordinate.x * size.x / laneWidth);
+      // Match buildMap's integer bands, including the partial band at the right.
+      float column = floor(coordinate.x * size.x / sortWidth);
+      float left = column * sortWidth;
+      float center = (left + min(left + sortWidth, size.x)) * 0.5 / size.x;
       float jitter = fract(sin(column*127.1+311.7)*43758.5453);
-      float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(coordinate.x*11.0))) * stagger;
+      float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(center*11.0))) * stagger;
       float p = clamp((phase-delay)/(1.0-stagger),0.0,1.0);
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
@@ -441,6 +441,7 @@
     gl.viewport(0,0,canvas.width,canvas.height);
     $('resolution').textContent=`${w} × ${h}`;
     $('resolution').title=`Source dimensions. Preview ${canvas.width} × ${canvas.height}`;
+    sizePixelView(true);
   }
   function rebuildImages() {
     cancelPreviewMaps();
@@ -511,7 +512,7 @@
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,settings.strength);
     gl.uniform1f(uniforms.stagger,settings.stagger);
-    gl.uniform1f(uniforms.sortWidth,Math.max(1,Math.round(settings.width*state.renderScale)));
+    gl.uniform1f(uniforms.sortWidth,settings.width);
     gl.uniform1f(uniforms.pixelScale,state.renderScale);
     gl.uniform2f(uniforms.focusPoint,fx.focusX,fx.focusY);
     gl.uniform1f(uniforms.focusSize,fx.focusSize);
@@ -681,6 +682,26 @@
   });
   $('sameMode').onclick=()=>setMode(false);$('nextMode').onclick=()=>setMode(true);
   const stage=$('stage');
+  function sizePixelView(center=false){
+    if(!stage.classList.contains('actual-pixels')||state.export)return;
+    // CSS sizes are in logical pixels. Account for display scaling and browser zoom.
+    const ratio=window.devicePixelRatio||1;
+    stage.style.setProperty('--preview-width',canvas.width/ratio+'px');
+    stage.style.setProperty('--preview-height',canvas.height/ratio+'px');
+    if(center){
+      stage.scrollLeft=(stage.scrollWidth-stage.clientWidth)/2;
+      stage.scrollTop=(stage.scrollHeight-stage.clientHeight)/2;
+    }
+    positionFocus();
+  }
+  $('actualPixels').onclick=()=>{
+    const actual=stage.classList.toggle('actual-pixels');
+    $('actualPixels').setAttribute('aria-pressed',String(actual));
+    $('actualPixels').title=actual?'Fit preview to window':'Show one preview pixel per screen pixel';
+    if(actual)sizePixelView(true);
+    else {stage.scrollTo(0,0);positionFocus();}
+  };
+  window.addEventListener('resize',()=>sizePixelView());
   stage.ondragover=event=>{event.preventDefault();stage.classList.add('dragging');};
   stage.ondragleave=event=>{if(!stage.contains(event.relatedTarget))stage.classList.remove('dragging');};
   stage.ondrop=event=>{
@@ -818,7 +839,7 @@
   const sortTitles={
     strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
     length:'Maximum length of a sorted run as a percentage of the image height.',
-    width:'Columns sharing one sorting order, in preview pixels. Scales with export size.',
+    width:'Columns that sort and travel together. 1 px is one column at any output size.',
     stagger:'Delay neighboring groups of columns during travel.',
     lower:'Protect pixels darker than this brightness.',
     upper:'Protect pixels brighter than this brightness.'
@@ -1231,6 +1252,7 @@
     positionFocus();render();
   };
   new ResizeObserver(positionFocus).observe(canvas);
+  new ResizeObserver(positionFocus).observe(stage);
   function compare(on){
     if(!!state.comparing===on||state.export)return;
     state.comparing=on;state.last=performance.now();
@@ -1455,7 +1477,8 @@
     try {
       checkRenderSize(config);
       const scale=Math.max(config.width,config.height)/Math.max(job.previous.width,job.previous.height);
-      const options={...settings,width:Math.max(1,Math.round(settings.width*scale))};
+      // Only the experimental effects scale with resolution. Sort width is in output pixels.
+      const options=sortValues();
       const frames=[],maps=[];
       for(let i=0;i<(state.two?2:1);i++){
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
@@ -1504,7 +1527,7 @@
       job.textures.forEach(tex=>gl.deleteTexture(tex));
       state.frames=job.previous.frames;state.maps=job.previous.maps;state.time=job.oldTime;state.renderScale=1;
       canvas.width=job.previous.width;canvas.height=job.previous.height;gl.viewport(0,0,canvas.width,canvas.height);
-      state.export=null;document.body.classList.remove('exporting');$('exportOptions').disabled=false;
+      state.export=null;sizePixelView();document.body.classList.remove('exporting');$('exportOptions').disabled=false;
       $('startExport').disabled=gl.isContextLost();$('cancelExport').textContent='Close';scheduleThumbnails();render();
     }
   };

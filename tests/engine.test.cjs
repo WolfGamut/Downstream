@@ -50,7 +50,10 @@ test('wide bands share a row order while preserving the pixels of each column',(
 test('a partial band at the right edge has valid complete mappings',()=>{
   const data=grayImage([[200,150,220],[80,70,20],[120,100,160],[10,20,100]]);
   const map=buildMap(data,3,4,{...allPixels,width:2});
-  assert.deepEqual(columnIndices(map,3,4,2),[1,3,2,0]);
+  // This is band 1, so the first run spans three rows even with a partial band.
+  const right=columnIndices(map,3,4,2);
+  assert.deepEqual(right,[1,2,0,3]);
+  assert.deepEqual([...right].sort((a,b)=>a-b),[0,1,2,3]);
   assert.deepEqual(columnIndices(map,3,4,0),columnIndices(map,3,4,1));
 });
 test('a threshold protects only its own column in a wide band',()=>{

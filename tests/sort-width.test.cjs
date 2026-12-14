@@ -62,12 +62,14 @@ test('the selection channel includes ordered runs and excludes isolated or lefto
   assert.deepEqual(columns([[80],[50]], {upper:.1})[0].mask, [0,0]);
 });
 
-test('classic offset and length still split wide and single-pixel runs at the same rows', () => {
-  const rows = Array.from({length:10}, (_, i) => Array(10).fill(200 - i * 10));
-  for (const width of [1,5]) {
+test('sorting boundaries advance once per chosen band, even below five pixels', () => {
+  const rows = Array.from({length:10}, (_, i) => Array(13).fill(200 - i * 10));
+  for (const width of [1,2,3,4,5,6]) {
     const bands = columns(rows, {length:.5,width});
     assert.deepEqual(bands[0].source, [4,3,2,1,0,9,8,7,6,5]);
-    assert.deepEqual(bands[5].source, [2,1,0,7,6,5,4,3,9,8]);
-    assert.deepEqual(bands[9], bands[5]);
+    assert.deepEqual(bands[width].source, [2,1,0,7,6,5,4,3,9,8]);
+    for (let x=0;x<bands.length;x++) {
+      assert.deepEqual(bands[x],bands[x-x%width]);
+    }
   }
 });

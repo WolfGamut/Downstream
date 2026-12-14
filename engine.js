@@ -251,7 +251,8 @@
       // column's runs. Identical masks need just one permutation for the band.
       order.subarray(0, rows).sort(compare);
       const step = shared ? bandEnd - x : 1;
-      const firstLength = Math.max(2, limit - ((Math.floor(x / Math.max(5, bandWidth)) * 37) % limit));
+      const bandIndex = x / bandWidth;
+      const firstLength = Math.max(2, limit - ((bandIndex * 37) % limit));
       for (let column = x; column < bandEnd; column += step) {
         let y = 0, length = firstLength;
         while (y < height) {
