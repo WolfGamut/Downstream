@@ -204,6 +204,18 @@
     return { outgoing: twoImages ? index % 2 : 0, incoming: twoImages ? (index + 1) % 2 : 0,
       progress: clamp((local - hold) / duration), holding: local < hold, total };
   }
+  // The plateau always contains the chosen peak. The remaining time
+  // is split proportionally between the build and the release.
+  function distortionWindow(peak, linger) {
+    const start = peak * (1 - linger);
+    return {start, end:start + linger};
+  }
+  function distortionAt(t, {start, end}) {
+    if (t <= 0 || t >= 1) return 0;
+    if (t < start) return smooth(t / start);
+    if (t > end) return smooth((1 - t) / (1 - end));
+    return 1;
+  }
   function colorKey(r, g, b, mode) {
     if (mode === 'brightness') return .2126 * r + .7152 * g + .0722 * b;
     const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
@@ -212,10 +224,27 @@
     let h = max === r ? (g - b) / d : max === g ? 2 + (b - r) / d : 4 + (r - g) / d;
     return (h + 6) % 6;
   }
-  function buildMap(pixels, width, height, options) {
+  // Edge breaks sit BETWEEN two rows. Neither pixel has to be discarded.
+  function boundary(pixels, i, rowBytes, threshold) {
+    const above = i - rowBytes;
+    return Math.abs(pixels[i] - pixels[above]) > threshold ||
+      Math.abs(pixels[i+1] - pixels[above+1]) > threshold ||
+      Math.abs(pixels[i+2] - pixels[above+2]) > threshold ||
+      Math.abs(pixels[i+3] - pixels[above+3]) > threshold;
+  }
+  function buildMap(pixels, width, height, options, guide = pixels) {
     const map = new Uint8Array(width * height * 4);
     const lo = options.lower * 255, hi = options.upper * 255;
-    const limit = Math.max(2, Math.round(height * options.length));
+    const amount = options.progressive ? clamp(options.strength ?? 1) : 1;
+    const limit = Math.max(2, Math.round(height * options.length * (.12 + .88 * amount)));
+    const edgeThreshold = 255 * (1 - (options.edgeStop || 0)) ** 2;
+    const softThreshold = 255 * (.04 + .96 * amount ** 2);
+    const target = options.useColor ? parseInt(options.targetColor.slice(1), 16) : 0;
+    const tr = target >> 16, tg = (target >> 8) & 255, tb = target & 255;
+    const radius2 = 3 * (255 * (options.tolerance ?? 1)) ** 2;
+    const seed = options.sortSeed ?? 42;
+    const variation = options.variation || 0;
+    const gap = options.gap || 0;
     const bandWidth = clamp(Math.round(options.width || 1), 1, width);
     const keys = new Float32Array(height);
     const order = new Uint32Array(height);
@@ -224,20 +253,50 @@
     const codes = new Uint16Array(height);
     const sources = new Uint16Array(height);
     for (let y = 0; y < height; y++) codes[y] = Math.round(y / Math.max(1, height - 1) * 65535);
-    const compare = (a,b) => keys[a] - keys[b] || a - b;
-    for (let x = 0; x < width; x += bandWidth) {
+    const direction = options.descending ? -1 : 1;
+    const compare = (a,b) => direction * (keys[a] - keys[b]) || a - b;
+    const ends = options.mirror ? new Uint32Array(height) : null;
+    const stride = bandWidth + gap;
+    for (let x = 0; x < width; x += stride) {
+      const bandIndex = x / stride;
       const bandEnd = Math.min(width, x + bandWidth);
-      let shared = true, rows = 0;
+      // Gaps retain their original rows and stay out of the selection.
+      for (let c = bandEnd; c < Math.min(x + stride, width); c++) {
+        for (let y = 0; y < height; y++) {
+          const i = (y * width + c) * 4;
+          map[i] = codes[y] >> 8; map[i+1] = codes[y] & 255; map[i+3] = 255;
+        }
+      }
+      let shared = true, rows = 0, tile = -1, active = true;
+      const offsetY = amount < 1 ? seededNoise(seed + 1, bandIndex) : 0;
       // The band shares a sort key. Protected pixels don't contribute to it
       // and only break the vertical run in their own column.
       for (let y = 0; y < height; y++) {
+        // Reveal the same pieces on every scrub. Their activation thresholds
+        // stay fixed as strength rises, so increasing it only opens more area.
+        if (amount < 1) {
+          const cell = Math.floor(8 * y / height + offsetY);
+          if (cell !== tile) {
+            tile = cell;
+            active = seededNoise(seed, bandIndex * 9 + cell) < amount;
+          }
+          if (!active) continue;
+        }
         let count = 0;
         keys[y] = 0;
         for (let column = x; column < bandEnd; column++) {
           const i = (y * width + column) * 4;
           const brightness = .2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2];
           if (brightness < lo || brightness > hi || pixels[i + 3] === 0) continue;
-          keys[y] += options.key === 'brightness' ? brightness : colorKey(pixels[i], pixels[i + 1], pixels[i + 2], options.key);
+          const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+          if (options.minSaturation && colorKey(r,g,b,'saturation') < options.minSaturation) continue;
+          if (options.useColor && (r-tr)**2 + (g-tg)**2 + (b-tb)**2 > radius2) continue;
+          if (y && ((edgeThreshold < 255 && boundary(guide, i, width*4, edgeThreshold)) ||
+                    (amount < 1 && boundary(pixels, i, width*4, softThreshold)))) {
+            map[i+3] = 1; // Temporary break flag, replaced with opaque alpha below.
+            if (bandWidth > 1) shared = false;
+          }
+          keys[y] += options.key === 'brightness' ? brightness : colorKey(r,g,b,options.key);
           map[i + 2] = 255;
           count++;
         }
@@ -251,7 +310,6 @@
       // column's runs. Identical masks need just one permutation for the band.
       order.subarray(0, rows).sort(compare);
       const step = shared ? bandEnd - x : 1;
-      const bandIndex = x / bandWidth;
       const firstLength = Math.max(2, limit - ((bandIndex * 37) % limit));
       for (let column = x; column < bandEnd; column += step) {
         let y = 0, length = firstLength;
@@ -261,14 +319,26 @@
             continue;
           }
           const start = y;
-          while (y < height && y - start < length && map[(y * width + column) * 4 + 2]) runStart[y++] = start;
+          if (variation) {
+            const noise = seededNoise(seed + bandIndex, start);
+            length = Math.max(2, Math.round(length * (1 - variation * noise)));
+          }
+          do { runStart[y++] = start; }
+          while (y < height && y - start < length && map[(y * width + column) * 4 + 2] &&
+            !map[(y * width + column) * 4 + 3]);
+          if (ends) ends[start] = y;
           length = limit;
           if (y - start < 2) runStart[start] = -1;
           else next[start] = start;
         }
         for (let i = 0; i < rows; i++) {
           const source = order[i], start = runStart[source];
-          if (start >= 0) sources[next[start]++] = codes[source];
+          if (start < 0) continue;
+          const offset = next[start]++ - start;
+          // Mirroring fills alternating ends inward, within the same run.
+          const dest = !ends ? start + offset : offset % 2 ?
+            ends[start] - 1 - (offset >> 1) : start + (offset >> 1);
+          sources[dest] = codes[source];
         }
         for (let y = 0; y < height; y++) {
           // RG encodes the source row. Blue marks runs long enough to sort,
@@ -285,7 +355,97 @@
     }
     return map;
   }
-  root.FlowEngine = { clamp, smooth, timeline, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  // A small JSON header followed by the original image bytes. File slices keep
+  // a pair of large photos out of JS strings and preserve original resolution.
+  const PROJECT_TAG = 'DOWNSTREAM/1\n';
+  const MAX_HEADER = 16 * 1024 * 1024;
+  const MAX_IMAGE = 80 * 1024 * 1024;
+  const MAX_VARIATIONS = 24;
+  function requireValue(valid) {
+    if (!valid) throw new Error('Invalid or incomplete Downstream project.');
+  }
+  const between = (value, lo = 0, hi = 1) => Number.isFinite(value) && value >= lo && value <= hi;
+  const integer = (value, lo, hi) => Number.isInteger(value) && between(value,lo,hi);
+  const list = (value, max) => Array.isArray(value) && value.length <= max;
+  const shortText = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
+  function validateEdit(edit) {
+    requireValue(edit && typeof edit.two === 'boolean' && between(edit.position) && shortText(edit.preset,40));
+    const s=edit.settings;
+    requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
+      .every(key=>typeof s[key] === 'boolean'));
+    requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','glitchAmount',
+      'focusX','focusY','glitchDensity',...GLITCH_FIELDS].every(key=>between(s[key])));
+    requireValue(s.lower < s.upper && between(s.length,.03,.8) && between(s.stagger,0,.65) &&
+      integer(s.width,1,64) && integer(s.gap,0,48) && integer(s.sortSeed,0,0x7fffffff) &&
+      between(s.duration,.5,20) && between(s.hold,0,10) && between(s.peakAt,.05,.95) &&
+      between(s.linger,0,.9) && between(s.preRoll,0,.9) && between(s.focusSize,.05,1) &&
+      between(s.lookScale,.35,2.5) && integer(s.blockSize,16,160) && between(s.freezeLength,.05,.3) &&
+      integer(s.glitchSeed,1,9999) && typeof s.targetColor === 'string' && /^#[a-f0-9]{6}$/i.test(s.targetColor));
+    requireValue(['down','still'].includes(s.movement) && ['linked','custom'].includes(s.distortionTiming) &&
+      ['brightness','hue','saturation'].includes(s.key) && ['self','other'].includes(s.edgeSource) &&
+      ['all','inside','outside','paint','invert','edges','lights','darks'].includes(s.scope) &&
+      ['flow','bursts'].includes(s.glitchRhythm) && [...Object.keys(EASING_PRESETS),'custom'].includes(s.easing));
+    requireValue(list(s.curve,4) && s.curve.length===4 && s.curve.every(v=>between(v)));
+    requireValue(list(s.events,MAX_EVENTS));
+    const ids = new Set();
+    for(const event of s.events){
+      requireValue(event && typeof event.id==='string' && /^event-[1-9]\d{0,8}$/.test(event.id) &&
+        !ids.has(event.id) && typeof event.type==='string' && Object.hasOwn(EVENT_TYPES,event.type) &&
+        between(event.start) && between(event.intensity) && between(event.duration) && event.duration>0 &&
+        event.start+event.duration<=1.0000001);
+      ids.add(event.id);
+    }
+    requireValue(list(edit.strokes,50000));
+    for(const item of edit.strokes){
+      if(item?.clear===true)continue;
+      requireValue(item && typeof item.erase==='boolean' && between(item.size,.01,.75) &&
+        list(item.points,250000) && item.points.every(p=>p&&between(p.x)&&between(p.y)));
+    }
+  }
+  function validateProject(meta) {
+    requireValue(meta && list(meta.variations,MAX_VARIATIONS));
+    validateEdit(meta.current);
+    let pair=meta.current.two;
+    for(const edit of meta.variations){
+      validateEdit(edit);
+      requireValue(shortText(edit.name,60));
+      pair ||= edit.two;
+    }
+    requireValue(list(meta.images,2) && meta.images.length===(pair?2:1));
+    for(const image of meta.images){
+      requireValue(image && shortText(image.name,512) && integer(image.size,0,MAX_IMAGE) &&
+        (image.size===0 ? image.type==='sample' : typeof image.type==='string' && /^image\/[a-z0-9.+-]+$/i.test(image.type)));
+    }
+  }
+  function packProject(current,variations,sources) {
+    const images=sources.map(({file,name})=>({
+      name,size:file?.size??0,type:!file?'sample':file.type.startsWith('image/')?file.type:'image/unknown'
+    }));
+    const meta={current,variations,images};
+    validateProject(meta);
+    const header=new Blob([JSON.stringify(meta)]);
+    if(header.size>MAX_HEADER)throw new Error('Too much mask history. Remove a variation and try again.');
+    return new Blob([PROJECT_TAG,String(header.size).padStart(8,'0'),header,
+      ...sources.filter(s=>s.file).map(s=>s.file)],{type:'application/octet-stream'});
+  }
+  async function unpackProject(file) {
+    const prefixSize=PROJECT_TAG.length+8;
+    const prefix=await file.slice(0,prefixSize).text();
+    if(!prefix.startsWith(PROJECT_TAG))throw new Error('Choose a Downstream v1 project.');
+    const size=Number(prefix.slice(PROJECT_TAG.length));
+    requireValue(integer(size,1,MAX_HEADER));
+    let offset=prefixSize+size;
+    const meta=JSON.parse(await file.slice(prefixSize,offset).text());
+    validateProject(meta);
+    const sources=meta.images.map(({name,type,size})=>{
+      const image=size?file.slice(offset,offset+size,type):null;
+      offset+=size;
+      return {name,file:image};
+    });
+    requireValue(offset===file.size);
+    return {current:meta.current,variations:meta.variations,sources};
+  }
+  root.FlowEngine = { packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

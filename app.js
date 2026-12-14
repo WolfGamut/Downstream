@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { clamp, timeline, buildMap, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
+  const { clamp, timeline, distortionWindow, distortionAt, buildMap, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
@@ -16,11 +16,14 @@
     cascade: {strength:.85, length:.3, width:1, stagger:.25},
     shred: {strength:1, length:.7, width:1, stagger:.55}
   };
-  const defaults = { ...presets.cascade, lower:0, upper:1, key:'brightness', duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
+  const selectionDefaults = {lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0,
+    progressive:false, sortSeed:42, edgeStop:0, edgeSource:'self', minSaturation:0, useColor:false, targetColor:'#df824a', tolerance:.18};
+  const defaults = { ...presets.cascade, ...selectionDefaults,
+    movement:'down', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
   const settings = { ...structuredClone(defaults), glitchAmount:0,
     ...Object.fromEntries(GLITCH_FIELDS.map(field=>[field,0])), lookScale:1, focusX:.5,focusY:.5,focusSize:.35,scope:'all',maskSort:true,followPhoto:false,
     blockSize: 64, freezeLength: .18, glitchDensity: .65, glitchRhythm: 'flow', glitchSeed: 42, eventsOnly: false, events: [] };
-  const state = { images: [], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
+  const state = { picking:null, images: [], sources:[{name:'Sample A',file:null},{name:'Sample B',file:null}], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
   const vertex = `#version 300 es
     in vec2 position;
     out vec2 uv;
@@ -32,11 +35,13 @@
     in vec2 uv;
     out vec4 color;
     uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask;
-    uniform bool maskSort,followPhoto,classicEase,showRange,bypass;
+    uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent;
+    uniform vec2 peakWindow;
+    uniform float movementDelay;
     uniform vec2 size, focusPoint;
     uniform float focusSize, lookScale;
     uniform int scope;
-    uniform float progress, strength, stagger, sortWidth, pixelScale;
+    uniform float progress, strength, stagger, sortWidth, sortGap, pixelScale;
     uniform float damage, rgbDrag, sliceTear, echoTrail, glitchDensity, glitchSeed;
     uniform float freezeAmount, timeDisplace, bendAmount, blockDamage, feedbackAmount, blockSize, freezeLength;
     uniform float meltAmount, reliefAmount, vortexAmount, glassAmount, weaveAmount, printAmount;
@@ -56,6 +61,11 @@
       vec2 a = texture(easeLut, vec2((lower+.5)/${EASING_SAMPLES}.0,.5)).rg;
       vec2 b = texture(easeLut, vec2((lower+1.5)/${EASING_SAMPLES}.0,.5)).rg;
       return mix(dot(a,vec2(65280.0,255.0)),dot(b,vec2(65280.0,255.0)),fract(position))/65535.0;
+    }
+    float travelAt(float t) {
+      if(inPlace)return 0.0;
+      if(independent)t=clamp((t-movementDelay)/(1.0-movementDelay),0.0,1.0);
+      return easedProgress(t);
     }
     vec2 tileGrid() { return size / (blockSize * pixelScale * vec2(1.0, .65)); }
     float tileKey(vec2 coordinate) { vec2 tile=floor(coordinate*tileGrid()); return tile.x+tile.y*4096.0; }
@@ -121,22 +131,31 @@
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
       // Match buildMap's integer bands, including the partial band at the right.
-      float column = floor(coordinate.x * size.x / sortWidth);
-      float left = column * sortWidth;
+      float stride = sortWidth + sortGap;
+      float column = floor(coordinate.x * size.x / stride);
+      float left = column * stride;
       float center = (left + min(left + sortWidth, size.x)) * 0.5 / size.x;
       float jitter = fract(sin(column*127.1+311.7)*43758.5453);
       float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(center*11.0))) * stagger;
       float p = clamp((phase-delay)/(1.0-stagger),0.0,1.0);
+      if(sortGap>0.0 && coordinate.x*size.x >= left+sortWidth) p=phase;
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
-      p = easedProgress(p);
+      float localPhase=p;
+      p = independent ? travelAt(p) : easedProgress(p);
+      float envelope;
+      if(independent){
+        envelope=smoothstep(0.0,peakWindow.x,localPhase)*(1.0-smoothstep(peakWindow.y,1.0,localPhase));
+      }else{
+        envelope=p<=0.0||p>=1.0 ? 0.0 : sin(p*3.14159265359);
+      }
+      if(inPlace)p=0.0;
       bool arriving = coordinate.y < p;
       float localY = arriving ? coordinate.y-p+1.0 : coordinate.y-p;
       vec2 localUV = vec2(coordinate.x, clamp(localY, 0.5/size.y, 1.0-0.5/size.y));
       vec4 encoded = arriving ? texture(mapB, localUV) : texture(mapA, localUV);
       float sortedY = (encoded.r*255.0*256.0 + encoded.g*255.0)/65535.0;
       sortedY = (sortedY*(size.y-1.0)+0.5)/size.y;
-      float envelope = p <= 0.0 || p >= 1.0 ? 0.0 : sin(p*3.14159265359);
       // Interpolate sampling coordinates, creating streaks without a color crossfade.
       float sampledY = mix(localUV.y, sortedY, strength*envelope);
       vec2 sampleUV = vec2(coordinate.x, clamp(sampledY,0.5/size.y,1.0-0.5/size.y));
@@ -233,8 +252,8 @@
       float gap=smoothstep(.40,.50,mix(abs(df.y),abs(df.x),crossOver));
       float over=mix(crossOver,1.0-crossOver,gap);
       float offset=.06+.21*random(cell.x+319.0);
-      float warp=easedProgress(max(0.0,t-offset));
-      float weft=easedProgress(min(1.0,t+.09+.16*random(cell.y+4096.0)));
+      float warp=travelAt(max(0.0,t-offset));
+      float weft=travelAt(min(1.0,t+.09+.16*random(cell.y+4096.0)));
       vec3 a=conveyor(q-vec2(.0,.08*df.x*df.x),warp);
       vec3 b=conveyor(q+vec2(.055*df.y*df.y,.0),weft);
       float across=mix(df.y,df.x,over),along=mix(df.x,df.y,over);
@@ -267,9 +286,9 @@
     }
     void main() {
       // Every disturbance is derived from timeline position and seed, never previous draws.
-      if(bypass){color=vec4(conveyor(uv,easedProgress(progress)),1.0);return;}
+      if(bypass){color=vec4(conveyor(uv,travelAt(progress)),1.0);return;}
       if(showRange){
-        float p=easedProgress(progress);
+        float p=travelAt(progress);
         vec2 q=vec2(uv.x,fract(uv.y-p));
         vec3 base=photo(q,uv.y<p);
         float eligible=uv.y<p?texture(mapB,q).b:texture(mapA,q).b;
@@ -281,7 +300,7 @@
         color=vec4(photo(uv,progress>=1.0),1.0);
         return;
       }
-      float position=easedProgress(progress);
+      float position=travelAt(progress);
       float mask=region(uv,position);
       vec3 background=vec3(0.0);
       if(mask<1.0)background=maskSort?conveyor(uv,position):flowSample(uv,progress,0.0);
@@ -291,7 +310,7 @@
         return;
       }
       float phase=motionPhase(uv);
-      float travel=easedProgress(phase);
+      float travel=travelAt(phase);
       float power=damage*glitchDensity;
       float tick = floor(phase * 24.0);
       float band = floor(uv.y * size.y / max(4.0*pixelScale, sortWidth));
@@ -386,8 +405,8 @@
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask'];
-  const flags=['classicEase','showRange','bypass'];
-  const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const flags=['classicEase','showRange','bypass','inPlace','independent'];
+  const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','sortGap','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -456,10 +475,16 @@
     rebuildMaps();
     positionFocus();
   }
+  function useOtherEdges() {
+    return state.two && settings.edgeStop > 0 && settings.edgeSource === 'other';
+  }
+  function edgeGuide(index) {
+    return useOtherEdges() ? state.frames[1-index].data.data : undefined;
+  }
   function rebuildMaps(mapped=null) {
     state.maps.forEach(map=>gl.deleteTexture(map));
     state.maps=state.frames.map((frame,index)=>{
-      const map=mapped?mapped[index]:buildMap(frame.data.data,canvas.width,canvas.height,settings);
+      const map=mapped?mapped[index]:buildMap(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
       let count=0;
       for(let i=2;i<map.length;i+=4)count+=map[i]===255;
       frame.eligible=count/(map.length/4);
@@ -490,10 +515,10 @@
           maps[index]=new Uint8Array(event.data.map);
           if(--remaining)return;
           pendingMaps=null;
-          rebuildMaps(maps);
           if(remapAgain){remapAgain=false;scheduleMaps();}
+          else rebuildMaps(maps);
         };
-        worker.postMessage({pixels:frame.data.data.buffer,width:canvas.width,height:canvas.height,settings:sortValues()});
+        worker.postMessage({pixels:frame.data.data.buffer,guide:edgeGuide(index),width:canvas.width,height:canvas.height,settings:sortValues()});
       });
     }catch{flushMaps();}
   }
@@ -501,18 +526,31 @@
     if(!pendingMaps)return;
     cancelPreviewMaps();rebuildMaps();
   }
+  const inPlace=()=>!state.two&&settings.movement==='still';
+  const independent=()=>settings.distortionTiming==='custom';
+  const motionDelay=()=>independent()&&!inPlace()?settings.preRoll:0;
+  const moveTime=t=>inPlace()?0:clamp((t-motionDelay())/(1-motionDelay()));
+  const staggerAmount=()=>settings.stagger*(settings.progressive?settings.strength:1);
   function total(){return (settings.duration+settings.hold)*(state.two?2:1);}
   function drawFrame(frame,fx,thumbnail=false) {
     const preview=!thumbnail&&!state.export;
+    const picking=preview&&state.picking!==null;
+    if(picking)frame={...frame,outgoing:state.picking,incoming:state.picking,progress:0};
     gl.uniform1i(uniforms.classicEase,Number(settings.easing==='smooth'));
+    gl.uniform1i(uniforms.inPlace,Number(inPlace()));
+    gl.uniform1i(uniforms.independent,Number(independent()));
+    const {start,end}=distortionWindow(settings.peakAt,settings.linger);
+    gl.uniform2f(uniforms.peakWindow,start,end);
+    gl.uniform1f(uniforms.movementDelay,motionDelay());
     gl.uniform1i(uniforms.bypass,Number(preview&&!!state.comparing));
-    gl.uniform1i(uniforms.showRange,Number(preview&&!!state.showRange));
+    gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&!!state.showRange));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
     [a.texture,b.texture,state.maps[frame.outgoing],state.maps[frame.incoming],state.easingTexture,a.field,b.field,maskTexture].forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,settings.strength);
-    gl.uniform1f(uniforms.stagger,settings.stagger);
+    gl.uniform1f(uniforms.stagger,staggerAmount());
     gl.uniform1f(uniforms.sortWidth,settings.width);
+    gl.uniform1f(uniforms.sortGap,settings.gap);
     gl.uniform1f(uniforms.pixelScale,state.renderScale);
     gl.uniform2f(uniforms.focusPoint,fx.focusX,fx.focusY);
     gl.uniform1f(uniforms.focusSize,fx.focusSize);
@@ -527,17 +565,23 @@
     gl.uniform4fv(uniforms['timedEvents[0]'],timing);
     gl.drawArrays(gl.TRIANGLES,0,6);
   }
-  // Peak follows the current easing curve. Center the staggered lanes around
-  // the moment when an individual lane is halfway through its travel.
-  function peakTime(){
-    const frame=timeline(state.time,settings.duration,settings.hold,state.two);
+  // In linked mode, find the halfway point on the motion curve. A custom
+  // peak uses the local clock of the band, independent of its travel.
+  function peakPhase(){
+    if(independent())return settings.peakAt;
     let lo=0,hi=1;
     for(let i=0;i<20;i++){
       const mid=(lo+hi)/2;
       if(cubicEase(mid,settings.curve)<.5)lo=mid;else hi=mid;
     }
-    const phase=(lo+hi)/2*(1-settings.stagger)+settings.stagger*.5;
-    return frame.outgoing*(settings.duration+settings.hold)+settings.hold+settings.duration*phase;
+    return (lo+hi)/2;
+  }
+  function centeredPhase(t){
+    return t*(1-staggerAmount())+staggerAmount()*.5;
+  }
+  function peakTime(){
+    const frame=timeline(state.time,settings.duration,settings.hold,state.two);
+    return frame.outgoing*(settings.duration+settings.hold)+settings.hold+settings.duration*centeredPhase(peakPhase());
   }
   function clearPeak(){
     state.peak=null;
@@ -575,6 +619,7 @@
   $('showRange').onclick=()=>showRange(!state.showRange);
   $('selection').ontoggle=()=>{
     if(!$('selection').open){
+      stopPicking();
       if(state.showRange)showRange(false);
       editFocus(false);
     }
@@ -588,7 +633,7 @@
     $('currentTime').textContent=state.time.toFixed(2);
     const a=frame.outgoing?'B':'A',b=frame.incoming?'B':'A';
     $('stageLabel').textContent=`${a} → ${b}`;
-    $('phaseLabel').textContent=state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:'Travel';
+    $('phaseLabel').textContent=state.picking!==null?'Pick color · '+(state.picking?'B':'A'):state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:inPlace()?'In place':'Travel';
     updateCurvePlayhead(frame.progress);
     updateEventPlayhead(frame.progress);
   }
@@ -597,7 +642,7 @@
     $('play').classList.toggle('playing',playing);$('play').setAttribute('aria-label',playing?'Pause animation':'Play animation');
   }
   function loop(now) {
-    if(state.playing&&!document.hidden&&!state.export&&!state.comparing){
+    if(state.playing&&!document.hidden&&!state.export&&!state.comparing&&state.picking===null){
       state.time=(state.time+Math.max(0,now-state.last)/1000)%total();
       render();
     }
@@ -613,6 +658,14 @@
     if(state.peak)state.time=peakTime();
     updateSummary();render();
   }
+  function updatePeakMarkers(){
+    const {start,end}=distortionWindow(settings.peakAt,settings.linger);
+    for(const marker of $('timelineLabels').querySelectorAll('i')){
+      marker.hidden=!independent();
+      marker.style.left=centeredPhase(start)*100+'%';
+      marker.style.width=(centeredPhase(end)-centeredPhase(start))*100+'%';
+    }
+  }
   function updateSummary() {
     $('totalTime').textContent=total().toFixed(2);
     $('loopSummary').textContent=`${state.two?'A → B → A':'A → A'} · ${Number(total().toFixed(2))} s`;
@@ -623,22 +676,32 @@
         if(seconds<=0)continue;
         const part=document.createElement('span');
         part.style.width=seconds/total()*100+'%';part.className=style;
+        if(style!=='hold')part.append(document.createElement('i'));
         part.title=label+' · '+seconds+' s';segments.push(part);
       }
     }
     $('timelineLabels').replaceChildren(...segments);
+    updatePeakMarkers();
     $('timeline').title=segments.map(el=>el.title).join('  /  ');
     updateEventEditor();updateEventTrack();
   }
   function setMode(two) {
     clearPeak();
+    stopPicking();
+    const wasGuided=useOtherEdges();
     state.two=two;state.time=0;
+    updateSelectionFields();updateEnvelope();
+    if(wasGuided!==useOtherEdges())scheduleMaps();
+    updateModeFields();
+    updateSortNotice();
+    updateSummary();scheduleThumbnails();render();
+  }
+  function updateModeFields(){
+    const two=state.two;
     $('sameMode').classList.toggle('selected',!two);$('nextMode').classList.toggle('selected',two);
     $('sameMode').setAttribute('aria-pressed',!two);$('nextMode').setAttribute('aria-pressed',two);
     $('nextCard').hidden=!two;
     updateImageInfo();
-    updateSortNotice();
-    updateSummary();scheduleThumbnails();render();
   }
   function updateImageInfo(){
     const [a,b]=state.images;
@@ -653,18 +716,28 @@
     const ctx=c.getContext('2d');const w=source.naturalWidth||source.width,h=source.naturalHeight||source.height,scale=Math.max(100/w,100/h);
     ctx.drawImage(source,(100-w*scale)/2,(100-h*scale)/2,w*scale,h*scale);$(id).src=c.toDataURL();
   }
+  async function decodeImage(file){
+    const url=URL.createObjectURL(file);
+    try{
+      const image=new Image();image.src=url;
+      await image.decode();
+      if(image.naturalWidth<2||image.naturalHeight<2)throw new Error('Use an image at least 2 pixels on each side.');
+      if(image.naturalWidth*image.naturalHeight>100000000)throw new Error('This image is too large. Choose one under 100 megapixels.');
+      return image;
+    }finally{URL.revokeObjectURL(url);}
+  }
   async function loadImage(file,index) {
     if(!file||state.export)return;
+    stopPicking();
     const token=++state.imageLoads[index];
     if(file.size>80*1024*1024){$('status').textContent='Choose an image smaller than 80 MB.';return;}
-    const url=URL.createObjectURL(file);
-    state.loading++;$('export').disabled=true;
-    const image=new Image();image.src=url;
+    state.loading++;$('project').disabled=$('export').disabled=true;
     try {
-      await image.decode();if(token!==state.imageLoads[index])return;
-      if(image.naturalWidth<2||image.naturalHeight<2)throw new Error('Use an image at least 2 pixels on each side.');
-      if(image.naturalWidth*image.naturalHeight>100000000)throw new Error('This image is too large; choose one under 100 megapixels.');
+      const image=await decodeImage(file);
+      if(token!==state.imageLoads[index])return;
       state.images[index]=image;
+      previousEdit=null;
+      state.sources[index]={name:file.name,file};
       $(index?'nextName':'sourceName').textContent=file.name;
       thumbnail(image,index?'nextThumb':'sourceThumb');
       clearPeak();
@@ -672,7 +745,7 @@
       if(index)setMode(true);
       $('status').textContent='';
     }catch(error){$('status').textContent=`Could not open this image. ${/too large|at least 2 pixels|GPU/.test(error.message)?error.message:'Try a PNG, JPEG, or WebP file.'}`;}
-    finally{URL.revokeObjectURL(url);state.loading--;$('export').disabled=state.loading>0;}
+    finally{state.loading--;$('project').disabled=$('export').disabled=state.loading>0;}
   }
   ['sourceFile','nextFile'].forEach((id,index)=>$(id).addEventListener('change',event=>{loadImage(event.target.files[0],index);event.target.value='';}));
   ['sourceCard','nextCard'].forEach((id,index)=>{
@@ -729,8 +802,52 @@
   });
   const curveInputIds=['curveX1','curveY1','curveX2','curveY2'];
   const curvePoint=(x,y)=>[24+x*232,174-y*156];
+  function updateEnvelope(){
+    $('movementField').hidden=state.two;
+    $('movement').value=settings.movement;
+    $('durationLabel').textContent=inPlace()?'Sort time':'Travel time';
+    $('duration').setAttribute('aria-label',inPlace()?'Sort duration in seconds':'Travel duration in seconds');
+    $('timingEditor').hidden=!independent();
+    $('distortionTiming').value=settings.distortionTiming;
+    $('distortionTiming').options[0].textContent=inPlace()?'Use curve':'Follow motion';
+    $('preRoll').closest('label').hidden=inPlace();
+    $('editCurve').hidden=$('easing').closest('label').hidden=inPlace()&&independent();
+    $('followField').hidden=inPlace()||!usesPaint();
+    const window=distortionWindow(settings.peakAt,settings.linger);
+    const points=Array.from({length:161},(_,i)=>{
+      const t=i/160;
+      return (10+t*260)+' '+(60-distortionAt(t,window)*50);
+    });
+    $('envelopePath').setAttribute('d','M'+points.join('L'));
+    $('envelopeArea').setAttribute('d','M'+points.join('L')+'Z');
+    $('motionStart').setAttribute('d',motionDelay()?'M'+(10+260*motionDelay())+' 4V62':'');
+    for(const field of ['peakAt','linger','preRoll']){
+      $(field).value=Math.round(settings[field]*100);fillRange($(field));
+      $(field+'Value').textContent=$(field).value+'%';
+    }
+    updatePeakMarkers();
+  }
+  function changeEnvelope(){
+    if(state.showRange)showRange(false);
+    updateEnvelope();updateSelectionFields();inspectSort();scheduleThumbnails();render();
+  }
+  for(const field of ['movement','distortionTiming']){
+    $(field).onchange=()=>{settings[field]=$(field).value;changeEnvelope();};
+  }
+  for(const [field,title] of Object.entries({
+    peakAt:'Choose the strongest moment in each streak.',
+    linger:'Keep the sort at maximum for this fraction of the transition.',
+    preRoll:'Build distortion before the photo begins moving. The blue line marks the start of travel.'
+  })){
+    $(field).closest('label').title=title+' Double-click to reset.';
+    $(field).oninput=()=>{settings[field]=Number($(field).value)/100;changeEnvelope();};
+    $(field).ondblclick=()=>{settings[field]=defaults[field];changeEnvelope();};
+  }
   function updateCurvePlayhead(progress) {
-    const [x,y]=curvePoint(progress,cubicEase(progress,settings.curve));
+    const t=clamp((progress-staggerAmount()*.5)/(1-staggerAmount()));
+    if(independent())$('envelopePlayhead').setAttribute('d','M'+(10+t*260)+' 6V62');
+    const travel=inPlace() ? t : moveTime(t);
+    const [x,y]=curvePoint(travel,cubicEase(travel,settings.curve));
     $('curvePosition').setAttribute('cx',x);$('curvePosition').setAttribute('cy',y);
     $('curvePlayhead').setAttribute('d',`M${x} 174V${y}`);
     $('speedPlayhead').setAttribute('d',`M${x} 8V51`);
@@ -806,9 +923,10 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper'];
+  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation'];
+  const pixelsField=id=>id==='width'||id==='gap';
   const sortHistory=[],sortFuture=[];
-  const sortValues=()=>Object.fromEntries([...sortFields,'key'].map(k=>[k,settings[k]]));
+  const sortValues=()=>Object.fromEntries([...Object.keys(presets.cascade),...Object.keys(selectionDefaults)].map(k=>[k,settings[k]]));
   let committedSort=sortValues();
   function commitSort(){
     const next=sortValues();
@@ -833,7 +951,7 @@
   $('redoSort').onclick=()=>restoreSort(sortFuture,sortHistory);
   $('resetSort').onclick=()=>{
     if(state.showRange)showRange(false);
-    Object.assign(settings,presets.cascade,{key:'brightness',lower:0,upper:1});
+    Object.assign(settings,presets.cascade,selectionDefaults);
     commitSort();refreshSort(true);
   };
   const sortTitles={
@@ -842,7 +960,12 @@
     width:'Columns that sort and travel together. 1 px is one column at any output size.',
     stagger:'Delay neighboring groups of columns during travel.',
     lower:'Protect pixels darker than this brightness.',
-    upper:'Protect pixels brighter than this brightness.'
+    upper:'Protect pixels brighter than this brightness.',
+    edgeStop:'Split streaks at color or opacity changes. Higher values detect finer edges.',
+    minSaturation:'Leave neutral and muted pixels out of the sort.',
+    tolerance:'Include more colors around the target. 0% matches exactly.',
+    gap:'Leave this many unsorted columns between bands.',
+    variation:'Shorten individual runs by up to this amount using a fixed pattern.'
   };
   function fillRange(input){
     const fraction=(Number(input.value)-Number(input.min))/(Number(input.max)-Number(input.min));
@@ -850,58 +973,119 @@
   }
   function updateSortNotice(){
     const none=state.frames.slice(0,state.two?2:1).filter(frame=>frame.eligible===0).length;
-    const message=none?(none===(state.two?2:1)?'No eligible pixels. Widen the brightness range.':
-      'No eligible pixels in image '+(state.frames[0].eligible?'B':'A')+'.'):
-      !settings.strength?'Distortion is off. Stagger still controls travel.':
+    const suggestion=settings.useColor?'Increase tolerance or turn off Target color.':
+      settings.minSaturation?'Reduce Min saturation.':settings.edgeStop?'Reduce Protect edges.':
+      settings.lower||settings.upper<1?'Widen the brightness range.':'Increase distortion or length.';
+    const message=!settings.strength?(!inPlace()&&!settings.progressive&&settings.stagger?
+      'Distortion is off. Stagger still controls travel.':'Distortion is off.'):
+      none?(none===(state.two?2:1)?'No eligible pixels. ':
+        'No eligible pixels in image '+(state.frames[0].eligible?'B':'A')+'. ')+suggestion:
       settings.scope==='paint'&&settings.maskSort&&(!strokes.length||strokes.at(-1).clear)?'Paint an area to enable sorting.':'';
     $('sortNotice').textContent=message;$('sortNotice').hidden=!message;
-    const restricted=settings.lower>0||settings.upper<1;
+    const restricted=settings.lower>0||settings.upper<1||settings.minSaturation||settings.useColor||settings.edgeStop||settings.progressive||settings.gap;
     const selection=state.frames.slice(0,state.two?2:1).map(f=>{
       const percent=Math.round(100*f.eligible);
       return (percent===0&&f.eligible>0?'<1':percent)+'%';
     }).join(' / ');
     $('rangeHint').textContent=restricted&&selection?selection:'';
     $('rangeHint').classList.toggle('active',restricted);
-    $('rangeHint').title='Brightness selection before the region mask, in image order';
+    $('rangeHint').title='Sortable pixels before the region mask, in image order';
   }
-  function refreshSort(remap){
+  function updateSelectionFields(){
+    $('stagger').disabled=(settings.progressive||inPlace())&&!settings.strength;
+    const noMotion=!settings.strength&&($('stagger').disabled||!settings.stagger);
+    $('width').disabled=$('gap').disabled=noMotion;
+    $('progressive').setAttribute('aria-pressed',String(settings.progressive));
+    $('patternRow').hidden=!settings.strength||(!settings.variation&&(!settings.progressive||settings.strength===1));
+    $('targetColor').value=settings.targetColor;
+    $('pickB').hidden=!state.two;
+    $('tolerance').closest('label').hidden=!settings.useColor;
+    $('edgeSource').closest('label').hidden=!settings.edgeStop||!state.two;
+    $('edgeSource').value=settings.edgeSource;
+    for(const id of ['useColor','descending','mirror'])$(id).checked=settings[id];
+    $('sortKey').value=settings.key;
+    $('orderHint').textContent=[$('sortKey').selectedOptions[0].textContent,settings.descending?'↓':'↑',settings.mirror?'· Mirror':''].join(' ');
+  }
+  function refreshSort(remap,restoring=false){
     for(const id of sortFields){
-      const value=id==='width'?settings.width:Math.round(settings[id]*100);
+      const value=pixelsField(id)?settings[id]:Math.round(settings[id]*100);
       $(id).value=value;
-      $(id+'Value').textContent=value+(id==='width'?' px':'%');
+      $(id+'Value').textContent=value+(pixelsField(id)?' px':'%');
       fillRange($(id));
     }
-    for(const id of ['length','width','sortKey','lower','upper'])$(id).disabled=settings.strength===0;
-    $('sortKey').value=settings.key;
+    for(const id of ['length','sortKey','descending','mirror','variation'])$(id).disabled=settings.strength===0;
+    updateSelectionFields();updatePeakMarkers();
     document.querySelectorAll('[data-preset]').forEach(button=>{
-      const match=Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
+      const match=!settings.progressive&&Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
       button.classList.toggle('selected',match);button.setAttribute('aria-pressed',String(match));
     });
     updateSortNotice();
-    if(!state.frames.length)return;
+    if(!state.frames.length||restoring)return;
     if(!state.showRange)inspectSort();
     if(remap)scheduleMaps();else scheduleThumbnails();
     render();
   }
   for(const id of sortFields){
-    $(id).closest('label').title=sortTitles[id]+' Double-click to reset.';
+    $(id).closest('.slider-field').title=sortTitles[id]+' Double-click to reset.';
     $(id).addEventListener('input',()=>{
-      settings[id]=Number($(id).value)/(id==='width'?1:100);
+      settings[id]=Number($(id).value)/(pixelsField(id)?1:100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&!['lower','upper'].includes(id))showRange(false);
-      refreshSort(!['strength','stagger'].includes(id));
+      if(state.showRange&&(id==='stagger'||(id==='strength'&&!settings.progressive)))showRange(false);
+      refreshSort(id!=='stagger'&&(id!=='strength'||settings.progressive));
     });
     $(id).addEventListener('change',commitSort);
     $(id).ondblclick=()=>{settings[id]=defaults[id];commitSort();refreshSort(true);};
   }
-  $('sortKey').onchange=()=>{
-    settings.key=$('sortKey').value;
-    if(state.showRange)showRange(false);
+  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor']){
+    $(id).onchange=()=>{
+      settings[id==='sortKey'?'key':id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
+      if(id==='targetColor')settings.useColor=true;
+      if(state.showRange&&['sortKey','descending','mirror'].includes(id))showRange(false);
+      commitSort();refreshSort(true);
+    };
+  }
+  $('progressive').onclick=()=>{
+    settings.progressive=!settings.progressive;
     commitSort();refreshSort(true);
   };
+  $('shuffleSort').onclick=()=>{
+    settings.sortSeed++;
+    commitSort();refreshSort(true);
+  };
+  function stopPicking(){
+    if(state.picking===null)return;
+    $(state.picking?'pickB':'pickA').setAttribute('aria-pressed','false');
+    state.picking=null;canvas.classList.remove('picking');render();
+  }
+  for(const [index,id] of ['pickA','pickB'].entries()){
+    $(id).onclick=()=>{
+      const cancel=state.picking===index;
+      stopPicking();
+      if(cancel)return;
+      editFocus(false);state.picking=index;
+      $(id).setAttribute('aria-pressed','true');
+      canvas.classList.add('picking');render();
+    };
+  }
+  // Sample the clean, fitted source directly. Guides, grading and the
+  // current animation time never influence which color gets selected.
+  canvas.addEventListener('click',event=>{
+    if(state.picking===null)return;
+    const box=focusBox();
+    const x=Math.floor((event.clientX-box.left)*canvas.width/box.width);
+    const y=Math.floor((event.clientY-box.top)*canvas.height/box.height);
+    if(x<0||x>=canvas.width||y<0||y>=canvas.height)return;
+    const pixels=state.frames[state.picking].data.data,i=(y*canvas.width+x)*4;
+    if(!pixels[i+3])return;
+    settings.targetColor='#'+Array.from(pixels.subarray(i,i+3),c=>c.toString(16).padStart(2,'0')).join('');
+    settings.useColor=true;stopPicking();commitSort();refreshSort(true);
+  });
+  document.addEventListener('pointerdown',event=>{
+    if(state.picking!==null&&!event.target.closest('#preview,#pickA,#pickB'))stopPicking();
+  },true);
   document.querySelectorAll('[data-preset]').forEach(button=>button.onclick=()=>{
-    Object.assign(settings,presets[button.dataset.preset]);
+    Object.assign(settings,presets[button.dataset.preset],{progressive:false});
     if(state.showRange)showRange(false);
     commitSort();refreshSort(true);
   });
@@ -1152,8 +1336,8 @@
     render();
   };
   function paintOffset(){
-    if(!settings.followPhoto)return 0;
-    return cubicEase(timeline(state.time,settings.duration,settings.hold,state.two).progress,settings.curve);
+    if(!settings.followPhoto||inPlace())return 0;
+    return cubicEase(moveTime(timeline(state.time,settings.duration,settings.hold,state.two).progress),settings.curve);
   }
   function positionPaint(){
     const y=paintOffset()*paintLayer.height;
@@ -1184,7 +1368,7 @@
     const radial=settings.scope==='inside'||settings.scope==='outside';
     const painting=usesPaint();
     $('focusSettings').hidden=painting||(overlay.hidden&&!radial);
-    $('followField').hidden=!painting;
+    $('followField').hidden=!painting||inPlace();
     $('maskTools').hidden=!painting;
     $('editMask').textContent=overlay.hidden?'Edit':'Done';
     $('editMask').setAttribute('aria-pressed',String(!overlay.hidden));
@@ -1385,9 +1569,11 @@
   eventTrack.onpointerup=finishEventDrag;eventTrack.onpointercancel=finishEventDrag;
   eventTrack.addEventListener('lostpointercapture',()=>{eventDrag=null;});
   document.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||state.export||$('exportDialog').open)return;
+    if(event.defaultPrevented||state.export||$('exportDialog').open||projectDialog.open)return;
+    if(state.picking!==null&&event.key!=='Escape'&&event.key!=='Tab')stopPicking();
     if(event.key==='Escape'){
-      if(!overlay.hidden)editFocus(false);
+      if(state.picking!==null)stopPicking();
+      else if(!overlay.hidden)editFocus(false);
       else if(state.showRange)showRange(false);
       else if(state.peak)$('peak').click();
       return;
@@ -1401,8 +1587,122 @@
   });
   document.addEventListener('visibilitychange',()=>{state.last=performance.now();});
   function download(blob,name){const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+  // Variations share the currently loaded photos. Only one copy of each
+  // required original is embedded when writing the project.
+  const projectDialog=$('projectDialog');
+  let variations=[], previousEdit=null, projectWasPlaying=false;
+  function captureEdit(){
+    return structuredClone({two:state.two,position:clamp(state.time/total()),preset:lastPreset,settings,strokes});
+  }
+  function captureSession(){
+    return {current:captureEdit(),images:state.images.slice(),sources:state.sources.slice(),variations:variations.slice()};
+  }
+  function restoreSession({current,images,sources,variations:saved}){
+    cancelPreviewMaps();stopPicking();clearPeak();playState(false);compare(false);
+    if(state.showRange)showRange(false);
+    editFocus(false);
+    const edit=structuredClone(current);
+    // Only copy recognized fields into the live settings.
+    for(const key of Object.keys(settings))settings[key]=edit.settings[key];
+    strokes=edit.strokes;
+    variations=saved.slice();
+    state.two=edit.two;
+    state.images=images.slice();state.sources=sources.slice();
+    state.time=edit.position*total();
+    state.selectedEvent=settings.events[0]?.id??null;
+    state.eventSerial=Math.max(0,...settings.events.map(e=>Number(e.id.slice(6))));
+    eventTrack.querySelectorAll('[data-event-id]').forEach(bar=>bar.remove());
+    for(const [index,id] of ['source','next'].entries()){
+      $(id+'Name').textContent=state.sources[index].name;
+      thumbnail(state.images[index],id+'Thumb');
+    }
+    $('duration').value=settings.duration;$('hold').value=settings.hold;
+    sortHistory.length=sortFuture.length=undoStack.length=0;
+    committedSort=sortValues();updateHistory();$('undoLook').disabled=true;
+    setPresetLabel(Object.hasOwn(glitchPresets,edit.preset)?edit.preset:'custom');
+    updateModeFields();updateGlitchControls();updateEnvelope();updateSummary();
+    refreshSort(false,true);
+    refreshCurve();rebuildImages();replayMask();positionFocus();render();
+    $('status').textContent='';
+  }
+  function swapSession(session){
+    const before=captureSession();
+    try{restoreSession(session);}
+    catch(error){restoreSession(before);throw error;}
+    previousEdit=before;
+    projectWasPlaying=false;
+    projectDialog.close();
+  }
+  function updateProject(){
+    const pair=state.two||variations.some(edit=>edit.two);
+    const names=state.sources.slice(0,pair?2:1).map(source=>source.name);
+    $('projectSources').textContent='Includes '+names.join(' + ');
+    $('recoverEdit').hidden=!previousEdit;
+    $('addVariation').disabled=variations.length>=FlowEngine.MAX_VARIATIONS;
+    $('variationName').placeholder='Variation '+(variations.length+1);
+    $('variationList').replaceChildren(...variations.map((edit,index)=>{
+      const row=document.createElement('div');
+      const name=document.createElement('span');name.textContent=edit.name;
+      const restore=document.createElement('button');restore.textContent='Restore';
+      restore.onclick=()=>swapSession({...captureSession(),current:edit});
+      const remove=document.createElement('button');remove.textContent='×';
+      remove.setAttribute('aria-label','Remove '+edit.name);
+      remove.onclick=()=>{
+        previousEdit=captureSession();
+        variations.splice(index,1);updateProject();
+      };
+      row.append(name,restore,remove);return row;
+    }));
+  }
+  $('project').onclick=()=>{
+    if(state.loading||state.export)return;
+    projectWasPlaying=state.playing;
+    playState(false);stopPicking();compare(false);flushMaps();
+    $('projectStatus').textContent='';updateProject();projectDialog.showModal();
+  };
+  $('closeProject').onclick=()=>projectDialog.close();
+  projectDialog.oncancel=e=>{if($('projectOptions').disabled)e.preventDefault();};
+  projectDialog.onclose=()=>playState(projectWasPlaying);
+  $('recoverEdit').onclick=()=>{if(previousEdit)swapSession(previousEdit);};
+  $('addVariation').onclick=()=>{
+    const input=$('variationName');
+    const name=input.value.trim()||input.placeholder;
+    variations.push({...captureEdit(),name});
+    input.value='';updateProject();$('variationList').scrollTop=$('variationList').scrollHeight;
+    $('projectStatus').textContent='';
+  };
+  $('variationName').onkeydown=e=>{if(e.key==='Enter')$('addVariation').click();};
+  $('saveProject').onclick=()=>{
+    try{
+      const current=captureEdit();
+      const pair=current.two||variations.some(edit=>edit.two);
+      const file=FlowEngine.packProject(current,variations,state.sources.slice(0,pair?2:1));
+      const name=state.sources[0].name.replace(/\.[^.]+$/,'').replace(/[^\p{L}\p{N} _-]/gu,'_').slice(0,90);
+      download(file,(name||'Downstream')+'.downstream');
+      projectDialog.close();
+    }catch(error){$('projectStatus').textContent=error.message;}
+  };
+  $('openProject').onclick=()=>$('projectFile').click();
+  $('projectFile').onchange=async event=>{
+    const file=event.target.files[0];event.target.value='';
+    if(!file)return;
+    $('projectOptions').disabled=$('closeProject').disabled=true;
+    $('projectStatus').textContent='Opening…';
+    try{
+      const session = await FlowEngine.unpackProject(file);
+      if(session.sources.length===1)session.sources.push({name:'Sample B',file:null});
+      // Decode both sources before replacing anything in the current edit.
+      session.images=await Promise.all(session.sources.map((source,index)=>
+        source.file?decodeImage(source.file):demo(!!index)));
+      swapSession(session);
+    }catch(error){
+      $('projectStatus').textContent='Could not open project. '+(error.message.startsWith('Choose a Downstream')?error.message:'Check the file and version.');
+    }finally{
+      $('projectOptions').disabled=$('closeProject').disabled=false;
+    }
+  };
   $('saveFrame').onclick=()=>{
-    flushMaps();
+    stopPicking();flushMaps();
     const range=state.showRange;state.showRange=false;compare(false);render();
     canvas.toBlob(blob=>{if(blob)download(blob,'downstream-frame.png');});
     state.showRange=range;if(range)render();
@@ -1433,7 +1733,7 @@
   ['exportFormat','exportSize','exportFps','exportQuality'].forEach(id=>$(id).onchange=updateExportOptions);
   $('export').onclick=async()=>{
     if(state.loading||state.export)return;
-    compare(false);editFocus(false);
+    stopPicking();compare(false);editFocus(false);
     resumeAfterDialog=state.playing;playState(false);encoderInfo=null;
     const check=++encoderCheck;
     $('exportProgress').hidden=true;$('exportStatus').textContent='Checking encoder…';
@@ -1453,7 +1753,7 @@
     if(!response.ok){const error=await response.json();throw new Error(error.error||'The local export failed.');}
     return response;
   }
-  function buildExportMap(job,data,config,options){
+  function buildExportMap(job,data,config,options,guide){
     return new Promise((resolve,reject)=>{
       if(job.controller.signal.aborted){reject(new DOMException('Export cancelled','AbortError'));return;}
       const worker=new Worker('sort-worker.js');
@@ -1462,7 +1762,9 @@
       job.controller.signal.addEventListener('abort',abort,{once:true});
       worker.onmessage=event=>finish(event.data.error?new Error(event.data.error):null,event.data.map);
       worker.onerror=()=>finish(new Error('Could not prepare full-resolution sorting. Try a smaller export size.'));
-      worker.postMessage({pixels:data.data.buffer,width:config.width,height:config.height,settings:options},[data.data.buffer]);
+      const buffers=[data.data.buffer];
+      if(guide)buffers.push(guide.buffer);
+      worker.postMessage({pixels:data.data.buffer,width:config.width,height:config.height,settings:options,guide},buffers);
     });
   }
   $('startExport').onclick=async()=>{
@@ -1486,7 +1788,8 @@
         await pauseTask(0);
         const data=fitImage(state.images[i],config.width,config.height);
         const image=texture(data.data,config.width,config.height);job.textures.push(image);frames.push({texture:image,field:job.previous.frames[i].field});
-        const map=await buildExportMap(job,data,config,options);
+        const guide=useOtherEdges()?fitImage(state.images[1-i],config.width,config.height).data:undefined;
+        const map=await buildExportMap(job,data,config,options,guide);
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
         const mapped=texture(new Uint8Array(map),config.width,config.height);job.textures.push(mapped);maps.push(mapped);
       }
@@ -1536,6 +1839,6 @@
   thumbnail(state.images[0],'sourceThumb');thumbnail(state.images[1],'nextThumb');
   $('brushSize').addEventListener('input',()=>fillRange($('brushSize')));
   fillRange($('brushSize'));
-  updateImageInfo();refreshSort(false);updateGlitchControls();refreshCurve();rebuildImages();
+  updateImageInfo();updateEnvelope();refreshSort(false);updateGlitchControls();refreshCurve();rebuildImages();
   updateSummary();playState(true);requestAnimationFrame(loop);
 })();

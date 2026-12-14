@@ -1,0 +1,100 @@
+# Downstream
+
+Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
+
+## Current build · Dev 0.3
+
+Phase 2 is complete. The main timing controls from Phase 3, the incoming-edge experiment from Phase 4 and local projects and variations from Phase 5 are available. Open [Incoming edges.downstream](<examples/Incoming edges.downstream>) from **Project → Open project** and restore its variations at the same point in the loop. [README.md](README.md) describes the controls.
+
+**Next experiment** is contour sorting. Start with a single adjustable amount on a copy of the current downward sort. Compare fine lines against Classic and the existing edge stops before adding further path controls. Keep project files and the current 1 px behavior working throughout.
+
+## The experience to protect
+
+- The photo fills the available space at its own aspect ratio. A recognizable part of the image should usually survive beside the streaks. The starting look uses the image's colors.
+- A single photo loops back to itself. A pair runs A → B → A. The outgoing image leaves through the bottom while the next one enters from above. The motion continues forward even as the image clears.
+- **Distortion** is the one-slider idea we chose as option C. At the low end a few short strands disturb a recognizable image. In the middle, features pull into long groups. At the high end almost the entire image can turn into streaks. Manual width, length, selection and timing choices stay under the artist's control.
+- Classic stays available as a reference. Every new method should respond to image content. Compare it against Classic with the same inputs, frame time, width and motion curve before promoting it.
+- Keep the interface gray with saturated orange, purple, blue and blue-green accents. Keep labels short. Show the image, transport, essential sort controls and timing first. Reveal specialist controls where they apply. Explain an empty selection and give a direct way to inspect it.
+- A visible slider should produce a visible result. Keep Peak, hold-to-compare, eligibility preview, 1:1 inspection, reset and undo available. Keep the earlier glitch effects under **Experimental**, off by default.
+
+## Roadmap
+
+Checked items are working features. Open items include prototypes to evaluate, not promises that every experiment will become a permanent control.
+
+### 0 · Preserve
+
+- [x] Keep the prior app on port 8768 and develop in the separate `Downstream Dev` checkout on `codex/dev`, port 8769.
+- [x] Archive the recovered early source, the pre-redesign app and the working Dev app. Verify the contents and record SHA-256 checksums. Keep checkpoints before large changes.
+- [x] Preserve the early preview and sample videos in the parent project's `artifacts` folder. Keep the original, previous and Classic comparisons in the Phase 1 archive.
+
+### 1 · Recover
+
+- [x] Restore the original composition and downward movement. Use Soft, Classic and Strong, with distortion, length, width and stagger on the main panel.
+- [x] Make width literal in the preview and export. At 1 px, sort and stagger each column independently. The earlier prototype staggered five columns together. The corrected baseline is `f942ceb`.
+- [x] Fit portrait and landscape images, separate clean holds from travel, support two image drops, editable easing, 1:1, Peak, Compare, eligible pixels, sorting history and per-control reset.
+- [x] Keep masks, animated events, original-size MP4, WebM and preview PNG. Render every video frame at a deterministic time.
+
+### 2 · Direct the sort
+
+- [x] Add a progressive mode for the Distortion slider. Grow coverage and streak extent and release softer boundaries as strength rises. Preserve the exact-width Classic response.
+- [x] Stop runs at image edges before sorting. Keep the existing Edges region for applying the finished effect to outlines.
+- [x] Pick a color on the original image and expand or narrow its tolerance. Combine color, saturation, brightness and transparency restrictions. Preview what qualifies on A and B.
+- [x] Keep selection separate from order. Support ascending and descending brightness, hue and saturation, with stable ties.
+- [x] Try alternative spacing, varied run lengths, mirrored order and controlled randomness. Favor repeatable results across scrubbing and export.
+
+### 3 · Direct the animation
+
+- [x] Separate the movement curve from the distortion envelope. Let streaks build, linger and release while the photos keep moving. Keep a linked option for Classic.
+- [x] Let the artist place the strongest moment and see the result on the timeline. Preserve clean endpoints and editable Bézier travel.
+- [x] Allow a single photo to distort in place, with no conveyor movement. Use Delay movement to break the image apart before travel.
+- [ ] Animate growth, release and spacing across individual streaks. Later, let the artist keyframe important parameters directly without an external video editor.
+
+### 4 · Compare creative methods individually
+
+| Experiment | Visual target |
+| --- | --- |
+| Contour sorting | Follow the curve of clouds, hair or mountain ridges. Control the balance between downward travel and following the photograph. Test paths along and across brightness contours. |
+| Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
+| Gravity | Let light or dark areas lead the fall and influence nearby pixels. Test both directions of brightness priority. |
+| Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
+| Image-guided transitions · available | **Selection → Protect edges → Detect edges in → Other image** splits A's streaks at B's outlines and swaps guides on the return trip. Try a forest breaking into the shape of a skyline. |
+| Clumping and liquefaction | Let neighboring columns gather, split and merge in response to the photo. |
+| Residue and signal loss | Let a few outgoing details linger, or temporarily lose fine detail. Resolve fully before the clean hold. |
+
+Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as ways to choose which pixels are neighbors before sorting. Evaluate each on a portrait, landscape and textured image. Retain the ones that yield distinct, controllable movement.
+
+### 5 · Precision and recovery
+
+- [x] Paint or erase a region, invert it, undo a stroke and optionally let the mask travel with the photo. Keep focus, shadows, highlights and edge regions.
+- [x] Save and open a self-contained local project including source images, settings, timing, seed, curves, masks and events. Validate files before replacing a live edit.
+- [x] Save named variations and restore them without reimporting photos. Preserve one version before trying another.
+- [ ] Refine mask edges, support drawn paths with handles and tune per-parameter animation. Explore separate edits for each leg of a pair.
+
+### 6 · Performance and quality
+
+- [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
+- [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
+- [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.3
+
+- Both built-in images, the same time of 2.56 s, widths 1 and 9 px. Classic PNG frames matched the prior build byte for byte.
+- The six-second example MP4 matched the two guided preview frames more closely than the same-image edge variant. Decoded both holds and both transitions. A separate 1920 × 480 export preserved 1 px and 3 px timing bands. A 6000 × 4000 in-place export completed and restored the selection preview.
+- Tested mask, event, curve, source and variation recovery. A truncated file and a file with an unreadable image left the current edit intact.
+- Further testing with real portraits and large detailed photos remains open. Preview scaling can change fine edge and color selections.
+
+## How to judge a change
+
+1. Use the same photo and time to compare the old and new output. The two built-in samples at 2.56 s in the 8 s loop are a repeatable reference. Check subtle, medium and extreme values.
+2. Check A → A and both legs of A → B → A. Scrub forward and backward to the same time. Verify clean starts, holds and loop endpoints. Confirm that 1 px remains one rendered column.
+3. Check empty selections, masks, undo, resetting, narrow windows, rapid slider drags and immediate saves. Guides must stay out of exported files.
+4. Run `npm run check` and `npm test`. Exercise the browser renderer and decode a real export. Keep a restorable local checkpoint including the verified encoder. If a connection is blocked, ask the user to check their firewall before trying anything else.
+
+## References from the design discussion
+
+- [Kim Asendorf's ASDFPixelSort](https://github.com/kimasendorf/ASDFPixelSort) and [Satyarth's pixelsort](https://github.com/satyarth/pixelsort) inspired threshold boundaries and the separation of run detection from sort order.
+- [Pixel Sorter 4](https://pixelsorter.studio/support/docs/pixelsorter4) informed the small default control set and independent strip growth.
+- [Madphase's illustrated guide](https://madphase.app/blog/how-to-pixel-sort-in-madphase/) informed paths, contour experiments and animation.
+- [Jeff Thompson's experiments](https://github.com/jeffThompson/PixelSorting) and [PixelDrifter](https://www.wired.com/2014/08/this-glitch-art-is-made-of-pixels-powered-by-their-own-ai/) inspired local exchanges and image-dependent movement.
+
+These are reading references. The app has no runtime dependency on them. See [README.md](README.md) for the current controls and export limits.

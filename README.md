@@ -1,14 +1,21 @@
-# Downstream Dev 0.2
+# Downstream Dev 0.3
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
-The app runs locally with Node.js and a browser supporting WebGL 2. No package installation is needed. Images, masks and settings are held in browser memory. Reloading the page clears them. A backup of the app does not save an editing session.
+The app runs locally with Node.js and a browser supporting WebGL 2. No package installation is needed. Use **Project → Save project** before reloading or closing the page. The browser keeps unsaved edits in memory. See [project.md](project.md) for the roadmap.
+
+## Projects
+
+- **Save project** downloads one `.downstream` file. It stores the original imported image bytes, settings, seeds, curves, strokes, events, playhead and named variations. Built-in samples are regenerated locally. Image B is included when the current edit or a variation uses two images. Treat a project like the original photos when sharing it, including their metadata.
+- **Open project** validates the file and decodes the images before applying the edit. It opens paused at the saved time. Try [Incoming edges.downstream](<examples/Incoming edges.downstream>) to compare incoming and same-image edges, Classic and in-place sorting.
+- **Add** saves a named variation in this session. Restore it from the Project menu. The 24 available slots share the current photos, so replacing A or B replaces it for every variation. Save a separate project before changing photos to preserve the previous set.
+- **Restore previous edit** switches back after opening a project, restoring a variation or removing one. This one-step recovery stays in memory. Importing a replacement image clears it. Save again to keep your changes. Undo stacks and export options are session controls.
 
 ## Classic
 
 1. Choose an image in the side panel or drop it onto the preview. Drop two images together or select **Two images** to make an A → B → A loop. B is center-cropped to match A if needed.
-2. Try **Soft**, **Classic** or **Strong** to adjust the four sorting controls as a group. These presets preserve your selection, sort key, timing and effects.
-3. Click **Peak** to pause near the middle of the current transition's movement. Click again to restore the previous time and playback state. Editing on a paused hold opens Peak automatically.
+2. Try **Soft**, **Classic** or **Strong** to adjust the four sorting controls as a group and turn off Progressive. These presets preserve your selection, sort key, timing and effects.
+3. Click **Peak** to pause at the chosen peak of the current transition. Click again to restore the previous time and playback state. Editing on a paused hold opens Peak automatically.
 4. Hold **Compare** to see the images moving without sorting, stagger, masks or effects at the same point on the timeline.
 5. Scrub to pause. Space toggles playback. The arrow keys step by 1/30 second when a form control is not focused. Gray sections of the timeline are holds. Colored sections are travel.
 6. Click **1:1** to inspect one preview pixel per screen pixel, including on high-DPI displays. Scroll to inspect a larger preview. Click again to fit the window. This changes only the display of the preview, which is capped at 960 pixels on its long side.
@@ -19,21 +26,31 @@ Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger 
 
 | Control | Action |
 | --- | --- |
-| Distortion | Moves pixels toward their sorted positions. At zero the image still travels with the selected stagger. |
+| Distortion | Moves pixels toward their sorted positions. In Classic the stagger is independent. |
+| Progressive | As Distortion rises, more sections of the image sort, streaks lengthen, soft edge stops release and stagger increases. At 100% it reaches the manual settings. |
 | Streak length | Caps each sorted run as a fraction of the image height. |
 | Sort width | Groups 1–64 columns for sorting and stagger. The value counts pixels in each rendered frame. A 1 px sort stays one column wide in a full-resolution export. |
 | Column stagger | Delays groups of columns while the image moves down. |
-| Selection & order | Sets the sort key, brightness cutoffs and spatial region. |
+| Selection | Combines brightness, saturation, transparency, target color and edge stops. Region controls where the effect appears. |
+| Order & spacing | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. Gap leaves unsorted columns between groups. Length variation shortens runs by a repeatable amount. Shuffle changes the pattern for variation and partial Progressive coverage. |
 
-Double-click a sorting slider to restore its default. **Reset** restores the four sliders, brightness order and the full brightness range. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
+Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
 Brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and videos.
+
+**Pick A** or **Pick B** shows the clean fitted image. Click the preview to sample a color or press Escape to cancel. **Tolerance** ranges from an exact RGB match to every color. **Min saturation** excludes grays and muted tones. Colors sampled from a downscaled preview can differ from the original pixels, so adjust tolerance for full-size exports.
+
+**Protect edges** splits streaks at changes in color or opacity before sorting. Raise it to detect finer edges. With two photos, choose **Detect edges in → Other image** to let B shape A's streaks and vice versa. The **Edges** region applies the finished effect only around outlines.
 
 **Region** controls where the result appears. Choose a circular focus, highlights, shadows, edges or paint a mask on the image. **Move mask with image** follows the conveyor and uses the same strokes on both photos. Use **Done** or Escape to finish painting.
 
 ## Timing
 
 Travel time and hold are per image. **Edit curve** opens the Bézier editor. Drag the handles, use arrow keys or enter time and distance from 0 to 1. The speed graph shows how quickly the image moves. Reset curve restores Ease in/out. Custom curves change when Peak occurs. Stagger gives each group a slightly different peak.
+
+**Distortion timing → Independent** separates distortion from the movement curve. **Peak time** places the strongest moment within each streak's duration. **Linger** holds it at full strength for a fraction of that duration. The orange interval on the timeline represents a column with an average delay. **Delay movement** allows sorting to start before travel, with a blue marker on the graph. All three controls use percentages of the transition and leave the clean holds intact.
+
+For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images always move down. Switching back to one image restores the earlier movement choice.
 
 ## Experimental
 
