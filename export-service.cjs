@@ -1,0 +1,142 @@
+'use strict';
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { cpus } = require('node:os');
+
+function fail(message, status = 400) { return Object.assign(new Error(message), { status }); }
+function validateExport(value) {
+  if(!value||typeof value!=='object'||Array.isArray(value))throw fail('Invalid export settings.');
+  const { width, height, fps, frames, format, quality } = value;
+  if (![width,height,frames].every(Number.isInteger) || width < 2 || height < 2 || width > 16384 || height > 16384 || width*height > 100000000)
+    throw fail('Choose a frame size between 2 and 16,384 pixels per side, under 100 megapixels.');
+  if (![24,30,60].includes(fps) || frames < 1 || frames > fps*60) throw fail('Choose 24, 30, or 60 fps and a loop of at most 60 seconds.');
+  if (!['mp4','webm'].includes(format) || !['high','standard'].includes(quality)) throw fail('Unsupported export format or quality.');
+  return { width, height, fps, frames, format, quality };
+}
+function encoderArgs(config, file) {
+  const { width,height,fps,frames,format,quality } = config;
+  // readPixels gives bottom-up RGBA. Pad odd sides instead of stretching the photo.
+  const args = ['-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pixel_format','rgba',
+    '-video_size',`${width}x${height}`,'-framerate',String(fps),'-i','pipe:0','-an',
+    '-filter_threads','2','-vf','vflip,pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0','-pix_fmt','yuv420p',
+    '-threads',String(Math.max(1,Math.min(8,cpus().length)))];
+  if (format === 'mp4') args.push('-c:v','libx264','-preset','fast','-crf',quality==='high'?'18':'22','-movflags','+faststart');
+  else args.push('-c:v','libvpx-vp9','-deadline','good','-cpu-used','4','-row-mt','1','-crf',quality==='high'?'26':'32','-b:v','0');
+  return [...args,'-frames:v',String(frames),'-progress','pipe:3','-f',format,file];
+}
+async function readBody(req, limit, exact = false) {
+  const announced = Number(req.headers['content-length']);
+  if (announced > limit || (exact && announced !== limit)) throw fail('Unexpected request size.',413);
+  const chunks = []; let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw fail('Request is too large.',413);
+    chunks.push(chunk);
+  }
+  if (exact && size !== limit) throw fail('Incomplete video frame.');
+  return Buffer.concat(chunks,size);
+}
+function json(res, status, data) {
+  res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+  res.end(JSON.stringify(data));
+}
+function createExportService(root) {
+  const token = crypto.randomBytes(32).toString('hex'), jobs = new Map();
+  const outputDirectory = path.join(root,'.exports');
+  let executable, availability, creating = false;
+  const ready = (async()=>{
+    try {
+      const manifest = JSON.parse(await fsp.readFile(path.join(root,'tools','ffmpeg-provenance.json'),'utf8'));
+      if (!/^ffmpeg-[\w.-]+$/.test(manifest.directory)) throw new Error('Invalid FFmpeg directory.');
+      executable = path.join(root,'tools',manifest.directory,'bin','ffmpeg.exe');
+      const digest = crypto.createHash('sha256').update(await fsp.readFile(executable)).digest('hex');
+      if (digest !== manifest.ffmpegSha256) throw new Error('FFmpeg executable hash differs from the verified local copy.');
+      await fsp.mkdir(outputDirectory,{recursive:true});
+      availability = { available:true, version:manifest.version, verified:true };
+    } catch(error) {
+      availability = { available:false, error:`Local encoder is unavailable: ${error.message}` };
+    }
+  })();
+  function status(job) { return { id:job.id, state:job.state, received:job.received, encoded:job.encoded, frames:job.config.frames, error:job.error || null }; }
+  async function remove(job) {
+    if (!jobs.has(job.id)) return;
+    job.state = 'cancelled';
+    if (job.process.exitCode === null && job.process.signalCode === null) job.process.kill();
+    await job.done;
+    await fsp.rm(job.file,{force:true});
+    jobs.delete(job.id);
+  }
+  const reaper = setInterval(()=>{for(const job of jobs.values())if(Date.now()-job.touched>15*60*1000)remove(job).catch(()=>{});},60000);
+  reaper.unref();
+  async function handle(req,res,url) {
+    await ready;
+    if (url.pathname === '/api/encoder' && req.method === 'GET') { json(res,200,{...availability,token}); return; }
+    if (req.headers['x-export-token'] !== token) throw fail('Export session is not authorized. Reload this page.',403);
+    if (url.pathname === '/api/exports' && req.method === 'POST') {
+      if (!availability.available) throw fail(availability.error,503);
+      if (creating || [...jobs.values()].some(job=>['receiving','encoding'].includes(job.state))) throw fail('An export is already running. Cancel it or wait for it to finish.',409);
+      creating=true;
+      try {
+      let value; try {value=JSON.parse((await readBody(req,4096)).toString());} catch(error) {throw error.status?error:fail('Invalid export settings.');}
+      const config = validateExport(value), id = crypto.randomBytes(16).toString('hex');
+      const file = path.join(outputDirectory,`${id}.${config.format}`);
+      const child = spawn(executable,encoderArgs(config,file),{windowsHide:true,shell:false,stdio:['pipe','ignore','pipe','pipe']});
+      const job = {id,file,config,process:child,state:'receiving',received:0,encoded:0,touched:Date.now(),busy:false,error:null,stderr:''};
+      jobs.set(id,job);
+      child.stderr.on('data',data=>{job.stderr=(job.stderr+data.toString()).slice(-5000);});
+      let progress = '';
+      child.stdio[3].on('data',data=>{
+        progress+=data.toString();const lines=progress.split(/\r?\n/);progress=lines.pop();
+        for(const line of lines)if(line.startsWith('frame='))job.encoded=Number(line.slice(6))||0;
+      });
+      child.stdin.on('error',error=>{job.error=job.stderr.trim()||`Encoder input failed: ${error.message}`;});
+      job.done = new Promise(resolve=>{
+        child.on('error',error=>{job.error=`Could not launch FFmpeg: ${error.message}`;job.state='failed';});
+        child.on('close',code=>{
+          if(job.state!=='cancelled'){
+            job.state=code===0&&job.received===config.frames?'ready':'failed';
+            if(job.state==='failed')job.error=job.stderr.trim()||job.error||'Encoding ended before every frame arrived.';
+          }
+          resolve();
+        });
+      });
+      json(res,201,status(job));return;
+      } finally {creating=false;}
+    }
+    const match = /^\/api\/exports\/([a-f0-9]{32})(?:\/(frame\/(\d+)|finish|file))?$/.exec(url.pathname);
+    const job = match && jobs.get(match[1]);
+    if (!job) throw fail('Export session not found.',404);
+    job.touched = Date.now();
+    if (!match[2] && req.method === 'DELETE') {await remove(job);json(res,200,{cancelled:true});return;}
+    if (!match[2] && req.method === 'GET') {json(res,200,status(job));return;}
+    if (match[3]!==undefined && req.method === 'POST') {
+      if(job.state!=='receiving'||job.busy||Number(match[3])!==job.received||job.received>=job.config.frames)throw fail(job.error||'Video frames must arrive once and in order.',409);
+      job.busy = true;
+      try {
+        const frame=await readBody(req,job.config.width*job.config.height*4,true);
+        await new Promise((resolve,reject)=>job.process.stdin.write(frame,error=>error?reject(error):resolve()));
+        job.received++;job.touched=Date.now();
+        json(res,200,status(job));
+      } catch(error) {job.error=job.stderr.trim()||error.message;await remove(job);throw fail(job.error,400);}
+      finally {job.busy=false;}
+      return;
+    }
+    if (match[2]==='finish' && req.method === 'POST') {
+      if(['ready','encoding'].includes(job.state)){json(res,200,status(job));return;}
+      if(job.state!=='receiving'||job.busy||job.received!==job.config.frames)throw fail(job.error||'Wait for all frames before finishing.',409);
+      job.state='encoding';job.process.stdin.end();json(res,200,status(job));return;
+    }
+    if (match[2]==='file' && req.method === 'GET') {
+      if(job.state!=='ready')throw fail(job.error||'The video is still encoding.',409);
+      const stat=await fsp.stat(job.file);
+      res.writeHead(200,{'Content-Type':job.config.format==='mp4'?'video/mp4':'video/webm','Content-Length':stat.size,'Cache-Control':'no-store','Content-Disposition':`attachment; filename="downstream-loop.${job.config.format}"`});
+      fs.createReadStream(job.file).on('error',()=>res.destroy()).pipe(res);return;
+    }
+    throw fail('Unsupported export request.',405);
+  }
+  return {handle,ready,async close(){clearInterval(reaper);await Promise.all([...jobs.values()].map(remove));}};
+}
+module.exports = {createExportService,validateExport,encoderArgs,json};

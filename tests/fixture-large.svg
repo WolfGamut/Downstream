@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="6000" height="4000" viewBox="0 0 6000 4000">
+  <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#447eaf"/><stop offset="1" stop-color="#a285bb"/></linearGradient><pattern id="lines" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M0 0H48V48" fill="none" stroke="#d6d8da" stroke-width="2"/></pattern></defs>
+  <rect width="6000" height="4000" fill="url(#sky)"/><rect width="6000" height="4000" fill="url(#lines)"/>
+  <circle cx="1700" cy="1300" r="650" fill="#ee9b48"/><path d="M0 4000V3100L2000 2300 3500 2900 4600 2000 6000 2700V4000Z" fill="#394550"/>
+  <rect x="400" y="400" width="600" height="200" fill="#e25738"/><rect x="5000" y="3400" width="600" height="200" fill="#326fd4"/>
+  <text x="400" y="3800" font-family="sans-serif" font-size="180" fill="#f2e7d8">ORIGINAL 6000 × 4000</text>
+</svg>
