@@ -7,15 +7,20 @@
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
   if (!gl) {
-    $('status').textContent = 'WebGL 2 is unavailable. Open this prototype in a browser with hardware acceleration enabled.';
+    $('status').textContent = 'WebGL 2 is unavailable. Open Downstream Dev in a browser with hardware acceleration enabled.';
     $('play').disabled = $('export').disabled = true;
     return;
   }
-  const settings = { strength: .85, length: .3, width: 4, stagger: .25, lower: 0, upper: 1, key: 'brightness', duration: 3, hold: 1, easing: 'surge', curve: [...EASING_PRESETS.surge],
-    glitchAmount: .7, rgbDrag: .25, sliceTear: .2, echoTrail: .15, freezeAmount: .75, timeDisplace: .5, bendAmount: .55, blockDamage: .3, feedbackAmount: .25,
-    ...Object.fromEntries(LOOK_FIELDS.map(field=>[field,0])), lookScale:1, focusX:.5,focusY:.5,focusSize:.35,scope:'all',maskSort:true,followPhoto:false,
+  const presets = {
+    soft: {strength:.4, length:.12, width:1, stagger:.1},
+    cascade: {strength:.85, length:.3, width:1, stagger:.25},
+    shred: {strength:1, length:.7, width:1, stagger:.55}
+  };
+  const defaults = { ...presets.cascade, lower:0, upper:1, key:'brightness', duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
+  const settings = { ...structuredClone(defaults), glitchAmount:0,
+    ...Object.fromEntries(GLITCH_FIELDS.map(field=>[field,0])), lookScale:1, focusX:.5,focusY:.5,focusSize:.35,scope:'all',maskSort:true,followPhoto:false,
     blockSize: 64, freezeLength: .18, glitchDensity: .65, glitchRhythm: 'flow', glitchSeed: 42, eventsOnly: false, events: [] };
-  const state = { images: [], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), rebuilding: 0, export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
+  const state = { images: [], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
   const vertex = `#version 300 es
     in vec2 position;
     out vec2 uv;
@@ -27,7 +32,7 @@
     in vec2 uv;
     out vec4 color;
     uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask;
-    uniform bool maskSort,followPhoto;
+    uniform bool maskSort,followPhoto,classicEase,showRange,bypass;
     uniform vec2 size, focusPoint;
     uniform float focusSize, lookScale;
     uniform int scope;
@@ -45,6 +50,7 @@
     float easedProgress(float t) {
       if (t <= 0.0) return 0.0;
       if (t >= 1.0) return 1.0;
+      if (classicEase) return t*t*(3.0-2.0*t);
       float position = t * ${EASING_SAMPLES - 1}.0;
       float lower = floor(position);
       vec2 a = texture(easeLut, vec2((lower+.5)/${EASING_SAMPLES}.0,.5)).rg;
@@ -114,9 +120,12 @@
     // A plain sort path is also the base under the spatial mask.
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
-      float column = floor(coordinate.x * size.x / sortWidth);
-      float bandCenter = (column + 0.5) * sortWidth / size.x;
-      float delay = (0.55*random(column) + 0.45*(0.5+0.5*sin(bandCenter*11.0))) * stagger;
+      // Classic sorts individual columns, but their motion has a five-pixel cadence.
+      // Preserve the prototype's phase pattern independently of the effects seed.
+      float laneWidth = max(5.0*pixelScale, sortWidth);
+      float column = floor(coordinate.x * size.x / laneWidth);
+      float jitter = fract(sin(column*127.1+311.7)*43758.5453);
+      float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(coordinate.x*11.0))) * stagger;
       float p = clamp((phase-delay)/(1.0-stagger),0.0,1.0);
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
@@ -258,6 +267,16 @@
     }
     void main() {
       // Every disturbance is derived from timeline position and seed, never previous draws.
+      if(bypass){color=vec4(conveyor(uv,easedProgress(progress)),1.0);return;}
+      if(showRange){
+        float p=easedProgress(progress);
+        vec2 q=vec2(uv.x,fract(uv.y-p));
+        vec3 base=photo(q,uv.y<p);
+        float eligible=uv.y<p?texture(mapB,q).b:texture(mapA,q).b;
+        if(maskSort)eligible*=region(uv,p);
+        color=vec4(mix(vec3(dot(base,lumaWeights)*.24),mix(base,vec3(.13,.76,.83),.33),eligible),1.0);
+        return;
+      }
       if(progress<=0.0||progress>=1.0){
         color=vec4(photo(uv,progress>=1.0),1.0);
         return;
@@ -367,8 +386,10 @@
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask'];
+  const flags=['classicEase','showRange','bypass'];
   const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
+  flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
   function texture(data, width, height) {
     const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -418,9 +439,11 @@
     const {width,height}=exportDimensions(w,h,'preview');
     canvas.width=width;canvas.height=height;
     gl.viewport(0,0,canvas.width,canvas.height);
-    $('resolution').textContent=`${canvas.width} × ${canvas.height}`;
+    $('resolution').textContent=`${w} × ${h}`;
+    $('resolution').title=`Source dimensions. Preview ${canvas.width} × ${canvas.height}`;
   }
   function rebuildImages() {
+    cancelPreviewMaps();
     setSize();
     resizeMask();
     state.frames.forEach(frame=>{gl.deleteTexture(frame.texture);gl.deleteTexture(frame.field);});
@@ -432,18 +455,57 @@
     rebuildMaps();
     positionFocus();
   }
-  function rebuildMaps() {
+  function rebuildMaps(mapped=null) {
     state.maps.forEach(map=>gl.deleteTexture(map));
-    state.maps=state.frames.map(frame=>texture(buildMap(frame.data.data,canvas.width,canvas.height,settings),canvas.width,canvas.height));
+    state.maps=state.frames.map((frame,index)=>{
+      const map=mapped?mapped[index]:buildMap(frame.data.data,canvas.width,canvas.height,settings);
+      let count=0;
+      for(let i=2;i<map.length;i+=4)count+=map[i]===255;
+      frame.eligible=count/(map.length/4);
+      return texture(map,canvas.width,canvas.height);
+    });
+    updateSortNotice();
     scheduleThumbnails();
     render();
   }
+  // Keep the preview running while the user drags a cutoff or width slider.
+  // A busy worker finishes its current pass, then takes only the newest edit.
+  let previewWorkers=[],pendingMaps=null,remapAgain=false;
+  function cancelPreviewMaps(){
+    previewWorkers.forEach(worker=>worker.terminate());
+    previewWorkers=[];pendingMaps=null;remapAgain=false;
+  }
   function scheduleMaps() {
-    clearTimeout(state.rebuilding);
-    state.rebuilding=setTimeout(()=>{rebuildMaps();state.rebuilding=0;},100);
+    if(pendingMaps){remapAgain=true;return;}
+    const maps=pendingMaps=[];
+    let remaining=state.frames.length;
+    try {
+      state.frames.forEach((frame,index)=>{
+        const worker=previewWorkers[index]??=new Worker('sort-worker.js');
+        worker.onerror=event=>{event.preventDefault();if(pendingMaps===maps)flushMaps();};
+        worker.onmessage=event=>{
+          if(pendingMaps!==maps)return;
+          if(event.data.error){flushMaps();return;}
+          maps[index]=new Uint8Array(event.data.map);
+          if(--remaining)return;
+          pendingMaps=null;
+          rebuildMaps(maps);
+          if(remapAgain){remapAgain=false;scheduleMaps();}
+        };
+        worker.postMessage({pixels:frame.data.data.buffer,width:canvas.width,height:canvas.height,settings:sortValues()});
+      });
+    }catch{flushMaps();}
+  }
+  function flushMaps(){
+    if(!pendingMaps)return;
+    cancelPreviewMaps();rebuildMaps();
   }
   function total(){return (settings.duration+settings.hold)*(state.two?2:1);}
   function drawFrame(frame,fx,thumbnail=false) {
+    const preview=!thumbnail&&!state.export;
+    gl.uniform1i(uniforms.classicEase,Number(settings.easing==='smooth'));
+    gl.uniform1i(uniforms.bypass,Number(preview&&!!state.comparing));
+    gl.uniform1i(uniforms.showRange,Number(preview&&!!state.showRange));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
     [a.texture,b.texture,state.maps[frame.outgoing],state.maps[frame.incoming],state.easingTexture,a.field,b.field,maskTexture].forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
@@ -457,14 +519,65 @@
     gl.uniform1i(uniforms.scope,['all','inside','outside','edges','lights','darks','paint','invert'].indexOf(fx.scope));
     gl.uniform1i(uniforms.maskSort,Number(fx.maskSort));
     gl.uniform1i(uniforms.followPhoto,Number(fx.followPhoto));
-    const amount=state.comparing&&!thumbnail&&!state.export?0:fx.glitchAmount;
-    const {damage,levels,timing}=effectValues(fx,frame,state.time/total(),amount);
+    const {damage,levels,timing}=effectValues(fx,frame,state.time/total());
     gl.uniform1f(uniforms.damage,damage);
     GLITCH_FIELDS.forEach(name=>gl.uniform1f(uniforms[name],levels[name]));
     ['blockSize','freezeLength','glitchDensity','glitchSeed'].forEach(name=>gl.uniform1f(uniforms[name],fx[name]));
     gl.uniform4fv(uniforms['timedEvents[0]'],timing);
     gl.drawArrays(gl.TRIANGLES,0,6);
   }
+  // Peak follows the current easing curve. Center the staggered lanes around
+  // the moment when an individual lane is halfway through its travel.
+  function peakTime(){
+    const frame=timeline(state.time,settings.duration,settings.hold,state.two);
+    let lo=0,hi=1;
+    for(let i=0;i<20;i++){
+      const mid=(lo+hi)/2;
+      if(cubicEase(mid,settings.curve)<.5)lo=mid;else hi=mid;
+    }
+    const phase=(lo+hi)/2*(1-settings.stagger)+settings.stagger*.5;
+    return frame.outgoing*(settings.duration+settings.hold)+settings.hold+settings.duration*phase;
+  }
+  function clearPeak(){
+    state.peak=null;
+    $('peak').setAttribute('aria-pressed','false');
+  }
+  function previewPeak(){
+    state.peak??={position:state.time/total(),playing:state.playing};
+    playState(false);
+    state.time=peakTime();
+    $('peak').setAttribute('aria-pressed','true');
+  }
+  function inspectSort(){
+    const {progress}=timeline(state.time,settings.duration,settings.hold,state.two);
+    if(state.peak)state.time=peakTime();
+    else if(progress<=0||progress>=1){
+      if(state.playing)state.time=peakTime();
+      else previewPeak();
+    }
+  }
+  $('peak').onclick=()=>{
+    if(state.showRange)showRange(false);
+    if(state.peak){
+      const {position,playing}=state.peak;
+      clearPeak();state.time=position*total();playState(playing);
+    }else previewPeak();
+    render();
+  };
+  function showRange(on){
+    state.showRange=on;
+    $('showRange').setAttribute('aria-pressed',String(on));
+    $('showRange').textContent=on?'Hide eligible pixels':'Show eligible pixels';
+    if(on)editFocus(false);
+    render();
+  }
+  $('showRange').onclick=()=>showRange(!state.showRange);
+  $('selection').ontoggle=()=>{
+    if(!$('selection').open){
+      if(state.showRange)showRange(false);
+      editFocus(false);
+    }
+  };
   function render() {
     if(!state.frames.length||gl.isContextLost())return;
     const frame=timeline(state.time,settings.duration,settings.hold,state.two);
@@ -474,13 +587,13 @@
     $('currentTime').textContent=state.time.toFixed(2);
     const a=frame.outgoing?'B':'A',b=frame.incoming?'B':'A';
     $('stageLabel').textContent=`${a} → ${b}`;
-    $('phaseLabel').textContent=frame.holding?`Hold ${a}`:'Transition';
+    $('phaseLabel').textContent=state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:'Travel';
     updateCurvePlayhead(frame.progress);
     updateEventPlayhead(frame.progress);
   }
   function playState(playing) {
     state.playing=playing;state.last=performance.now();
-    $('play').textContent=playing?'Ⅱ':'▶';$('play').setAttribute('aria-label',playing?'Pause animation':'Play animation');
+    $('play').classList.toggle('playing',playing);$('play').setAttribute('aria-label',playing?'Pause animation':'Play animation');
   }
   function loop(now) {
     if(state.playing&&!document.hidden&&!state.export&&!state.comparing){
@@ -496,21 +609,43 @@
     if(editing!=='duration')$('duration').value=settings.duration;
     if(editing!=='hold')$('hold').value=settings.hold;
     state.time=state.time/before*total();
+    if(state.peak)state.time=peakTime();
     updateSummary();render();
   }
   function updateSummary() {
     $('totalTime').textContent=total().toFixed(2);
     $('loopSummary').textContent=`${state.two?'A → B → A':'A → A'} · ${Number(total().toFixed(2))} s`;
-    $('timelineLabels').replaceChildren(...(state.two?['Start','A → B','B → A','End']:['Start','Transition','End']).map(label=>{const span=document.createElement('span');span.textContent=label;return span;}));
+    const segments=[];
+    for(let i=0;i<(state.two?2:1);i++){
+      const a=i?'B':'A',b=state.two?(i?'A':'B'):'A';
+      for(const [seconds,label,style] of [[settings.hold,'Hold '+a,'hold'],[settings.duration,a+' → '+b,i?'travel back':'travel']]){
+        if(seconds<=0)continue;
+        const part=document.createElement('span');
+        part.style.width=seconds/total()*100+'%';part.className=style;
+        part.title=label+' · '+seconds+' s';segments.push(part);
+      }
+    }
+    $('timelineLabels').replaceChildren(...segments);
+    $('timeline').title=segments.map(el=>el.title).join('  /  ');
     updateEventEditor();updateEventTrack();
   }
   function setMode(two) {
+    clearPeak();
     state.two=two;state.time=0;
     $('sameMode').classList.toggle('selected',!two);$('nextMode').classList.toggle('selected',two);
     $('sameMode').setAttribute('aria-pressed',!two);$('nextMode').setAttribute('aria-pressed',two);
     $('nextCard').hidden=!two;
-    $('sourceHelp').hidden=!two;
+    updateImageInfo();
+    updateSortNotice();
     updateSummary();scheduleThumbnails();render();
+  }
+  function updateImageInfo(){
+    const [a,b]=state.images;
+    $('sourceHelp').hidden=!state.two||a.width*b.height===b.width*a.height;
+    for(const [index,id] of ['source','next'].entries()){
+      const source=state.images[index];
+      $(id+'Card').title=$(id+'Name').textContent+' · '+source.width+' × '+source.height+' · Choose image';
+    }
   }
   function thumbnail(source, id) {
     const c=document.createElement('canvas');c.width=100;c.height=100;
@@ -531,9 +666,10 @@
       state.images[index]=image;
       $(index?'nextName':'sourceName').textContent=file.name;
       thumbnail(image,index?'nextThumb':'sourceThumb');
-      state.time=0;rebuildImages();
+      clearPeak();
+      state.time=0;rebuildImages();updateImageInfo();
       if(index)setMode(true);
-      $('status').textContent=`${file.name} · ${image.naturalWidth} × ${image.naturalHeight}`;
+      $('status').textContent='';
     }catch(error){$('status').textContent=`Could not open this image. ${/too large|at least 2 pixels|GPU/.test(error.message)?error.message:'Try a PNG, JPEG, or WebP file.'}`;}
     finally{URL.revokeObjectURL(url);state.loading--;$('export').disabled=state.loading>0;}
   }
@@ -544,14 +680,25 @@
     $(id).addEventListener('drop',e=>{e.preventDefault();$(id).classList.remove('dragging');if(!state.export)loadImage(e.dataTransfer.files[0],index);});
   });
   $('sameMode').onclick=()=>setMode(false);$('nextMode').onclick=()=>setMode(true);
-  $('play').onclick=()=>playState(!state.playing);
-  $('restart').onclick=()=>{state.time=0;state.last=performance.now();render();};
+  const stage=$('stage');
+  stage.ondragover=event=>{event.preventDefault();stage.classList.add('dragging');};
+  stage.ondragleave=event=>{if(!stage.contains(event.relatedTarget))stage.classList.remove('dragging');};
+  stage.ondrop=event=>{
+    event.preventDefault();stage.classList.remove('dragging');
+    const [a,b]=event.dataTransfer.files;
+    if(a)loadImage(a,0);
+    if(b)loadImage(b,1);
+  };
+  $('play').onclick=()=>{clearPeak();playState(!state.playing);};
+  $('restart').onclick=()=>{clearPeak();state.time=0;state.last=performance.now();render();};
   $('toggleControls').onclick=()=>{
     const hidden=document.body.classList.toggle('preview-expanded');
-    $('toggleControls').textContent=hidden?'Show controls':'Hide controls';
+    if(hidden){editFocus(false);if(state.showRange)showRange(false);}
+    $('toggleControls').title=hidden?'Show controls':'Hide controls';
+    $('toggleControls').setAttribute('aria-label',$('toggleControls').title);
     $('toggleControls').setAttribute('aria-expanded',String(!hidden));
   };
-  $('timeline').addEventListener('input',()=>{playState(false);state.time=Number($('timeline').value)/1000*total();render();});
+  $('timeline').addEventListener('input',()=>{clearPeak();playState(false);state.time=Number($('timeline').value)/1000*total();render();});
   ['duration','hold'].forEach(id=>{
     $(id).addEventListener('change',updateTiming);
     $(id).addEventListener('input',()=>{
@@ -570,6 +717,7 @@
   function updateCurveEditor(skipInput) {
     const c=settings.curve, a=curvePoint(c[0],c[1]), b=curvePoint(c[2],c[3]);
     $('easing').value=settings.easing;
+    $('miniCurve').setAttribute('d',`M2 26 C${2+c[0]*96} ${26-c[1]*24} ${2+c[2]*96} ${26-c[3]*24} 98 2`);
     $('curvePath').setAttribute('d',`M24 174C${a.join(' ')} ${b.join(' ')} 256 18`);
     $('curveHandleLines').setAttribute('d',`M24 174L${a.join(' ')}M${b.join(' ')}L256 18`);
     [a,b].forEach((point,i)=>{
@@ -592,6 +740,7 @@
     settings.curve=normalizeCurve(settings.curve);
     if(state.easingTexture)gl.deleteTexture(state.easingTexture);
     state.easingTexture=texture(buildEasingLut(settings.curve),EASING_SAMPLES,1);
+    if(state.peak)state.time=peakTime();
     updateCurveEditor(skipInput);scheduleThumbnails();render();
   }
   function setCurvePoint(index,x,y) {
@@ -603,7 +752,7 @@
     const preset=EASING_PRESETS[$('easing').value];
     if(preset){settings.easing=$('easing').value;settings.curve=[...preset];refreshCurve();}
   };
-  $('resetCurve').onclick=()=>{settings.easing='surge';settings.curve=[...EASING_PRESETS.surge];refreshCurve();};
+  $('resetCurve').onclick=()=>{settings.easing='smooth';settings.curve=[...EASING_PRESETS.smooth];refreshCurve();};
   curveInputIds.forEach((id,index)=>{
     $(id).addEventListener('input',()=>{
       const value=Number($(id).value);
@@ -636,27 +785,104 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  ['strength','length','stagger','lower','upper'].forEach(id=>$(id).addEventListener('input',()=>{
-    settings[id]=Number($(id).value)/100;
-    if(id==='lower'&&settings.lower>=settings.upper){settings.upper=Math.min(1,settings.lower+.01);$('upper').value=Math.round(settings.upper*100);}
-    if(id==='upper'&&settings.upper<=settings.lower){settings.lower=Math.max(0,settings.upper-.01);$('lower').value=Math.round(settings.lower*100);}
-    updateControls();
-    document.querySelectorAll('[data-preset]').forEach(button=>button.classList.remove('selected'));
-    if(['length','lower','upper'].includes(id))scheduleMaps();else {scheduleThumbnails();render();}
-  }));
-  $('sortKey').onchange=()=>{settings.key=$('sortKey').value;scheduleMaps();};
-  $('width').addEventListener('input',()=>{
-    settings.width=Number($('width').value);updateControls();scheduleMaps();
-    document.querySelectorAll('[data-preset]').forEach(button=>button.classList.remove('selected'));
-  });
-  function updateControls(){
-    ['strength','length','stagger','lower','upper'].forEach(id=>{$(id).value=Math.round(settings[id]*100);$(`${id}Value`).textContent=`${Math.round(settings[id]*100)}%`;});
-    $('width').value=settings.width;$('widthValue').textContent=`${settings.width} px`;
+  const sortFields=['strength','length','width','stagger','lower','upper'];
+  const sortHistory=[],sortFuture=[];
+  const sortValues=()=>Object.fromEntries([...sortFields,'key'].map(k=>[k,settings[k]]));
+  let committedSort=sortValues();
+  function commitSort(){
+    const next=sortValues();
+    if(Object.keys(next).every(k=>committedSort[k]===next[k]))return;
+    sortHistory.push(committedSort);
+    if(sortHistory.length>60)sortHistory.shift();
+    committedSort=next;sortFuture.length=0;
+    updateHistory();
   }
+  function updateHistory(){
+    $('undoSort').disabled=!sortHistory.length;
+    $('redoSort').disabled=!sortFuture.length;
+  }
+  function restoreSort(from,to){
+    if(!from.length)return;
+    if(state.showRange)showRange(false);
+    to.push(committedSort);committedSort=from.pop();
+    Object.assign(settings,committedSort);
+    updateHistory();refreshSort(true);
+  }
+  $('undoSort').onclick=()=>restoreSort(sortHistory,sortFuture);
+  $('redoSort').onclick=()=>restoreSort(sortFuture,sortHistory);
+  $('resetSort').onclick=()=>{
+    if(state.showRange)showRange(false);
+    Object.assign(settings,presets.cascade,{key:'brightness',lower:0,upper:1});
+    commitSort();refreshSort(true);
+  };
+  const sortTitles={
+    strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
+    length:'Maximum length of a sorted run as a percentage of the image height.',
+    width:'Columns sharing one sorting order, in preview pixels. Scales with export size.',
+    stagger:'Delay neighboring groups of columns during travel.',
+    lower:'Protect pixels darker than this brightness.',
+    upper:'Protect pixels brighter than this brightness.'
+  };
+  function fillRange(input){
+    const fraction=(Number(input.value)-Number(input.min))/(Number(input.max)-Number(input.min));
+    input.style.setProperty('--fill',fraction*100+'%');
+  }
+  function updateSortNotice(){
+    const none=state.frames.slice(0,state.two?2:1).filter(frame=>frame.eligible===0).length;
+    const message=none?(none===(state.two?2:1)?'No eligible pixels. Widen the brightness range.':
+      'No eligible pixels in image '+(state.frames[0].eligible?'B':'A')+'.'):
+      !settings.strength?'Distortion is off. Stagger still controls travel.':
+      settings.scope==='paint'&&settings.maskSort&&(!strokes.length||strokes.at(-1).clear)?'Paint an area to enable sorting.':'';
+    $('sortNotice').textContent=message;$('sortNotice').hidden=!message;
+    const restricted=settings.lower>0||settings.upper<1;
+    const selection=state.frames.slice(0,state.two?2:1).map(f=>{
+      const percent=Math.round(100*f.eligible);
+      return (percent===0&&f.eligible>0?'<1':percent)+'%';
+    }).join(' / ');
+    $('rangeHint').textContent=restricted&&selection?selection:'';
+    $('rangeHint').classList.toggle('active',restricted);
+    $('rangeHint').title='Brightness selection before the region mask, in image order';
+  }
+  function refreshSort(remap){
+    for(const id of sortFields){
+      const value=id==='width'?settings.width:Math.round(settings[id]*100);
+      $(id).value=value;
+      $(id+'Value').textContent=value+(id==='width'?' px':'%');
+      fillRange($(id));
+    }
+    for(const id of ['length','width','sortKey','lower','upper'])$(id).disabled=settings.strength===0;
+    $('sortKey').value=settings.key;
+    document.querySelectorAll('[data-preset]').forEach(button=>{
+      const match=Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
+      button.classList.toggle('selected',match);button.setAttribute('aria-pressed',String(match));
+    });
+    updateSortNotice();
+    if(!state.frames.length)return;
+    if(!state.showRange)inspectSort();
+    if(remap)scheduleMaps();else scheduleThumbnails();
+    render();
+  }
+  for(const id of sortFields){
+    $(id).closest('label').title=sortTitles[id]+' Double-click to reset.';
+    $(id).addEventListener('input',()=>{
+      settings[id]=Number($(id).value)/(id==='width'?1:100);
+      if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
+      if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
+      if(state.showRange&&!['lower','upper'].includes(id))showRange(false);
+      refreshSort(!['strength','stagger'].includes(id));
+    });
+    $(id).addEventListener('change',commitSort);
+    $(id).ondblclick=()=>{settings[id]=defaults[id];commitSort();refreshSort(true);};
+  }
+  $('sortKey').onchange=()=>{
+    settings.key=$('sortKey').value;
+    if(state.showRange)showRange(false);
+    commitSort();refreshSort(true);
+  };
   document.querySelectorAll('[data-preset]').forEach(button=>button.onclick=()=>{
-    const presets={soft:{strength:.4,length:.12,width:2,stagger:.1},cascade:{strength:.85,length:.3,width:4,stagger:.25},shred:{strength:1,length:.7,width:12,stagger:.55}};
-    Object.assign(settings,presets[button.dataset.preset]);updateControls();scheduleMaps();
-    document.querySelectorAll('[data-preset]').forEach(b=>b.classList.toggle('selected',b===button));
+    Object.assign(settings,presets[button.dataset.preset]);
+    if(state.showRange)showRange(false);
+    commitSort();refreshSort(true);
   });
   const lookEntries=Object.entries(LOOKS);
   for(const [index,[id,look]] of lookEntries.entries()){
@@ -704,6 +930,7 @@
   let thumbTimer=0;
   function scheduleThumbnails(){
     clearTimeout(thumbTimer);
+    if(!$('experimental').open)return;
     thumbTimer=setTimeout(()=>{
       if(state.export||!state.frames.length||gl.isContextLost())return;
       const scale=Math.min(1,360/Math.max(canvas.width,canvas.height));
@@ -724,6 +951,7 @@
       }
     },180);
   }
+  $('experimental').ontoggle=()=>{if($('experimental').open)scheduleThumbnails();};
   const undoStack=[];
   const mixKeys=[...Object.keys(defaultFx),'glitchAmount','glitchSeed','scope','focusX','focusY','focusSize','maskSort','followPhoto'];
   function rememberMix(){
@@ -738,11 +966,8 @@
     for(const button of $('lookGrid').children)button.setAttribute('aria-pressed',String(button.dataset.look===id));
   }
   function previewMix(){
-    if(!state.playing){
-      const frame=timeline(state.time,settings.duration,settings.hold,state.two);
-      if(frame.progress<=0||frame.progress>=1)state.time=frame.outgoing*(settings.duration+settings.hold)+settings.hold+settings.duration*.46;
-    }
-    updateGlitchControls();render();
+    if(state.showRange)showRange(false);
+    inspectSort();updateGlitchControls();render();
   }
   function applyPreset(id){
     if(!glitchPresets[id])return;
@@ -769,6 +994,42 @@
     });
     setPresetLabel('custom');scheduleThumbnails();previewMix();
   };
+  // Only display attributes used by the current look or a scheduled effect.
+  function updateAvailability(){
+    const scheduled=new Set();
+    for(const event of settings.events){
+      if(event.type==='burst')GLITCH_FIELDS.forEach(key=>scheduled.add(key));
+      else scheduled.add(EVENT_TYPES[event.type].field);
+    }
+    const active=key=>(!settings.eventsOnly&&settings[key]>0)||scheduled.has(key);
+    const any=GLITCH_FIELDS.some(active);
+    const running=any&&settings.glitchAmount>0&&settings.glitchDensity>0;
+    const continuous=!settings.eventsOnly&&GLITCH_FIELDS.some(key=>settings[key]>0);
+    const muted=settings.eventsOnly&&settings.events.length===0;
+    const message=muted?'Add an event or turn off Events only.':
+      any&&!settings.glitchAmount?'Raise Glitch amount to enable effects.':
+      any&&!settings.glitchDensity?'Raise Glitch density to enable effects.':
+      running&&!continuous?'Only scheduled events are active.':'';
+    $('fxNotice').textContent=message;$('fxNotice').hidden=!message;
+    $('fxState').textContent=running?(continuous?$('glitchPreset').selectedOptions[0]?.textContent:'Events'):'Off';
+    $('fxState').classList.toggle('active',running);
+    $('glitchAmount').closest('label').hidden=!any;
+    $('lookScale').closest('label').hidden=!running||!LOOK_FIELDS.some(active);
+    $('fxSettings').hidden=!any;
+    $('freezeLength').closest('label').hidden=settings.eventsOnly||!settings.freezeAmount;
+    $('blockSize').closest('label').hidden=!['freezeAmount','timeDisplace','blockDamage','feedbackAmount'].some(active);
+    $('glitchRhythm').closest('label').hidden=settings.eventsOnly||!GLITCH_FIELDS.some(k=>settings[k]>0&&!['freezeAmount','timeDisplace'].includes(k));
+    $('glitchSeed').closest('.seed-row').hidden=settings.glitchRhythm!=='bursts'&&!['meltAmount','weaveAmount','glassAmount','sliceTear','rgbDrag','echoTrail','freezeAmount','timeDisplace','blockDamage','feedbackAmount'].some(active);
+    $('lookMixer').hidden=$('motionMixer').hidden=settings.eventsOnly;
+    $('eventsOnly').closest('label').hidden=!settings.eventsOnly&&!settings.events.length;
+    $('setFocus').hidden=overlay.hidden&&!['inside','outside','paint','invert'].includes(settings.scope)&&!active('vortexAmount');
+    $('maskSortField').hidden=settings.scope==='all'||!running;
+    if(!running){
+      settings.maskSort=true;
+      $('maskSort').checked=true;
+    }
+    updateSortNotice();
+  }
   function updateGlitchControls(){
     glitchFields.forEach(id=>{$(id).value=Math.round(settings[id]*100);$(`${id}Value`).textContent=`${Math.round(settings[id]*100)}%`;});
     $('blockSize').value=settings.blockSize;$('blockSizeValue').textContent=`${settings.blockSize} px`;
@@ -777,6 +1038,8 @@
     $('scope').value=settings.scope;
     $('maskSort').checked=settings.maskSort;
     $('followPhoto').checked=settings.followPhoto;
+    for(const id of [...glitchFields,'blockSize'])fillRange($(id));
+    updateAvailability();
   }
   for(const id of [...glitchFields,'blockSize','glitchSeed']){
     $(id).addEventListener('pointerdown',rememberMix);
@@ -789,12 +1052,12 @@
       if(GLITCH_FIELDS.includes(id)&&settings[id]>0&&settings.glitchAmount===0)settings.glitchAmount=1;
       setPresetLabel('custom');
     }
-    updateGlitchControls();render();
+    previewMix();
   }));
-  $('blockSize').oninput=()=>{settings.blockSize=Number($('blockSize').value);setPresetLabel('custom');updateGlitchControls();render();};
+  $('blockSize').oninput=()=>{settings.blockSize=Number($('blockSize').value);setPresetLabel('custom');previewMix();};
   let lastPreset=$('glitchPreset').value;
   $('glitchPreset').onchange=()=>applyPreset($('glitchPreset').value);
-  $('glitchRhythm').onchange=()=>{rememberMix();settings.glitchRhythm=$('glitchRhythm').value;setPresetLabel('custom');render();};
+  $('glitchRhythm').onchange=()=>{rememberMix();settings.glitchRhythm=$('glitchRhythm').value;setPresetLabel('custom');previewMix();};
   $('glitchSeed').addEventListener('input',()=>{
     const value=Number($('glitchSeed').value);if(Number.isInteger(value)&&value>=1&&value<=9999){settings.glitchSeed=value;scheduleThumbnails();render();}
   });
@@ -832,6 +1095,7 @@
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,maskSource);
     $('undoStroke').disabled=!strokes.length;
     $('clearMask').disabled=!strokes.length||strokes.at(-1).clear===true;
+    if(!stroke)updateSortNotice();
   }
   function replayMask(){
     maskContext.clearRect(0,0,paintLayer.width,paintLayer.height);
@@ -853,12 +1117,13 @@
   $('editMask').onclick=()=>editFocus(overlay.hidden);
   $('undoStroke').onclick=()=>{stroke=null;strokes.pop();replayMask();render();};
   $('clearMask').onclick=()=>{stroke=null;strokes.push({clear:true});replayMask();render();};
-  $('maskSort').onchange=()=>{rememberMix();settings.maskSort=$('maskSort').checked;render();};
+  $('maskSort').onchange=()=>{rememberMix();settings.maskSort=$('maskSort').checked;updateSortNotice();render();};
   $('followPhoto').onchange=()=>{
     rememberMix();
     settings.followPhoto=$('followPhoto').checked;
     if(settings.followPhoto){
       playState(false);
+      clearPeak();
       // Editing at a clean frame is easier than tracing a moving object.
       state.time=timeline(state.time,settings.duration,settings.hold,state.two).outgoing*(settings.duration+settings.hold);
       editFocus(true);
@@ -898,7 +1163,6 @@
     const radial=settings.scope==='inside'||settings.scope==='outside';
     const painting=usesPaint();
     $('focusSettings').hidden=painting||(overlay.hidden&&!radial);
-    $('maskSortField').hidden=settings.scope==='all';
     $('followField').hidden=!painting;
     $('maskTools').hidden=!painting;
     $('editMask').textContent=overlay.hidden?'Edit':'Done';
@@ -919,9 +1183,10 @@
     handle.classList.toggle('radial',radial);
   }
   function editFocus(on){
+    if(on&&state.showRange)showRange(false);
     stroke=null;brushCursor.hidden=true;
     overlay.hidden=!on;$('setFocus').setAttribute('aria-pressed',String(on));
-    positionFocus();
+    positionFocus();updateAvailability();
   }
   $('setFocus').onclick=()=>{
     if(overlay.hidden&&!usesPaint()&&!['inside','outside'].includes(settings.scope)&&!settings.vortexAmount){
@@ -954,7 +1219,7 @@
     if(usesPaint())paintAt(event);
     else if(overlay.hasPointerCapture(event.pointerId))moveFocus(event);
   };
-  overlay.onlostpointercapture=()=>{stroke=null;};
+  overlay.onlostpointercapture=()=>{stroke=null;updateSortNotice();};
   overlay.onpointerleave=()=>{brushCursor.hidden=true;};
   handle.onkeydown=event=>{
     const direction={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
@@ -970,7 +1235,8 @@
     if(!!state.comparing===on||state.export)return;
     state.comparing=on;state.last=performance.now();
     $('compare').setAttribute('aria-pressed',String(on));
-    $('compare').textContent=on?'Sort only':'Hold to compare';render();
+    document.body.classList.toggle('comparing',on);
+    render();
   }
   const compareButton=$('compare');
   compareButton.onpointerdown=event=>{
@@ -986,6 +1252,7 @@
   const eventTrack=$('glitchTrack');let eventDrag=null;
   function selectedEvent(){return settings.events.find(event=>event.id===state.selectedEvent);}
   function updateEventEditor(skipInput){
+    updateAvailability();
     $('eventCount').textContent=String(settings.events.length);
     $('addEvent').disabled=settings.events.length>=MAX_EVENTS;
     $('addEvent').title=settings.events.length>=MAX_EVENTS?`${MAX_EVENTS} event limit`:'';
@@ -998,7 +1265,7 @@
     if(skipInput!=='eventDuration')$('eventDuration').value=Number((event.duration*total()).toFixed(3));
     $('eventStart').max=Number((total()-.05).toFixed(3));
     $('eventDuration').max=Number(((1-event.start)*total()).toFixed(3));
-    $('eventStrength').value=Math.round(event.intensity*100);$('eventStrengthValue').textContent=`${Math.round(event.intensity*100)}%`;
+    $('eventStrength').value=Math.round(event.intensity*100);fillRange($('eventStrength'));$('eventStrengthValue').textContent=`${Math.round(event.intensity*100)}%`;
   }
   function layoutEvents(){
     if(!settings.events.length)return;
@@ -1039,16 +1306,18 @@
     eventTrack.querySelectorAll('[data-event-id]').forEach(bar=>{const event=settings.events.find(item=>item.id===bar.dataset.eventId);bar.classList.toggle('playing',progress>0&&progress<1&&eventEnvelope(state.time/total(),event)>0);});
   }
   function selectEvent(id,seek=false){
-    state.selectedEvent=id;$('eventEditor').open=true;updateEventEditor();updateEventTrack();
+    clearPeak();state.selectedEvent=id;$('experimental').open=true;$('eventEditor').open=true;updateEventEditor();updateEventTrack();
     if(seek){const event=selectedEvent();playState(false);state.time=(event.start+event.duration*.5)*total();render();}
   }
   $('addEvent').onclick=()=>{
     if(settings.events.length>=MAX_EVENTS)return;playState(false);
     const window=eventWindow(state.time,settings.duration,settings.hold,state.two);
     const event={id:`event-${++state.eventSerial}`,type:'freeze',...window,intensity:1};
-    settings.events.push(event);selectEvent(event.id,true);
+    if(!settings.glitchAmount){settings.glitchAmount=1;setPresetLabel('custom');}
+    if(!settings.glitchDensity)settings.glitchDensity=1;
+    settings.events.push(event);updateGlitchControls();selectEvent(event.id,true);
   };
-  $('eventsOnly').onchange=()=>{rememberMix();settings.eventsOnly=$('eventsOnly').checked;setPresetLabel('custom');render();};
+  $('eventsOnly').onchange=()=>{rememberMix();settings.eventsOnly=$('eventsOnly').checked;setPresetLabel('custom');updateGlitchControls();render();};
   $('eventSelect').onchange=()=>selectEvent($('eventSelect').value,true);
   $('eventType').onchange=()=>{const event=selectedEvent();if(event){event.type=$('eventType').value;updateEventEditor();updateEventTrack();render();}};
   $('eventStrength').oninput=()=>{const event=selectedEvent();if(event){event.intensity=Number($('eventStrength').value)/100;updateEventEditor();render();}};
@@ -1063,7 +1332,12 @@
   }
   eventInputIds.forEach(id=>{$(id).oninput=()=>updateEventTime(id);$(id).onchange=()=>updateEventTime(id,true);});
   $('showEvent').onclick=()=>{if(selectedEvent())selectEvent(state.selectedEvent,true);};
-  $('removeEvent').onclick=()=>{settings.events=settings.events.filter(event=>event.id!==state.selectedEvent);state.selectedEvent=settings.events[0]?.id||null;updateEventEditor();updateEventTrack();render();};
+  $('removeEvent').onclick=()=>{
+    settings.events=settings.events.filter(event=>event.id!==state.selectedEvent);
+    state.selectedEvent=settings.events[0]?.id||null;
+    if(!settings.events.length)settings.eventsOnly=false;
+    updateGlitchControls();updateEventEditor();updateEventTrack();render();
+  };
   eventTrack.onpointerdown=event=>{
     if(state.export||event.button!==0)return;
     const bar=event.target.closest('[data-event-id]');if(!bar)return;
@@ -1090,16 +1364,26 @@
   eventTrack.addEventListener('lostpointercapture',()=>{eventDrag=null;});
   document.addEventListener('keydown',event=>{
     if(event.defaultPrevented||state.export||$('exportDialog').open)return;
-    if(event.key==='Escape'&&!overlay.hidden){editFocus(false);return;}
+    if(event.key==='Escape'){
+      if(!overlay.hidden)editFocus(false);
+      else if(state.showRange)showRange(false);
+      else if(state.peak)$('peak').click();
+      return;
+    }
+    if((event.ctrlKey||event.metaKey)&&!event.altKey&&event.target.type!=='number'&&['z','y'].includes(event.key.toLowerCase())){
+      event.preventDefault();$(event.shiftKey||event.key.toLowerCase()==='y'?'redoSort':'undoSort').click();return;
+    }
     if(['INPUT','SELECT','TEXTAREA','BUTTON','SUMMARY'].includes(event.target.tagName))return;
-    if(event.code==='Space'){event.preventDefault();playState(!state.playing);}
-    if(event.code==='ArrowRight'||event.code==='ArrowLeft'){event.preventDefault();playState(false);state.time=clamp(state.time+(event.code==='ArrowRight'?1:-1)/30,0,total());render();}
+    if(event.code==='Space'){event.preventDefault();$('play').click();}
+    if(event.code==='ArrowRight'||event.code==='ArrowLeft'){event.preventDefault();clearPeak();playState(false);state.time=clamp(state.time+(event.code==='ArrowRight'?1:-1)/30,0,total());render();}
   });
   document.addEventListener('visibilitychange',()=>{state.last=performance.now();});
   function download(blob,name){const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
   $('saveFrame').onclick=()=>{
-    clearTimeout(state.rebuilding);if(state.rebuilding){rebuildMaps();state.rebuilding=0;}
+    flushMaps();
+    const range=state.showRange;state.showRange=false;compare(false);render();
     canvas.toBlob(blob=>{if(blob)download(blob,'downstream-frame.png');});
+    state.showRange=range;if(range)render();
   };
   let resumeAfterDialog=false,encoderInfo=null,encoderCheck=0;
   const pauseTask=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -1136,7 +1420,7 @@
       const response=await fetch('/api/encoder');if(!response.ok)throw new Error('Encoder check failed.');
       const info=await response.json();if(check!==encoderCheck)return;encoderInfo=info;
       updateExportOptions();if(!info.available)$('exportStatus').textContent=info.error;
-    }catch(error){if(check===encoderCheck)$('exportStatus').textContent='Cannot reach the local encoder. Keep Start Prototype.cmd running; if it is running, check the firewall.';}
+    }catch(error){if(check===encoderCheck)$('exportStatus').textContent='Cannot reach the local encoder. Keep Start Downstream Dev.cmd running; if it is running, check the firewall.';}
   };
   function closeExport(){if(state.export){cancelRecording();return;}encoderCheck++;$('exportDialog').close();playState(resumeAfterDialog);}
   $('closeExport').onclick=closeExport;$('cancelExport').onclick=closeExport;
@@ -1161,7 +1445,7 @@
   }
   $('startExport').onclick=async()=>{
     if(state.export||!encoderInfo?.available)return;
-    clearTimeout(state.rebuilding);if(state.rebuilding){rebuildMaps();state.rebuilding=0;}
+    flushMaps();
     const config=exportConfig();
     const job={token:encoderInfo.token,id:null,cancelled:false,controller:new AbortController(),textures:[],oldTime:state.time,
       previous:{frames:state.frames,maps:state.maps,width:canvas.width,height:canvas.height}};
@@ -1227,5 +1511,8 @@
   canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();playState(false);if(state.export)cancelRecording('Graphics context interrupted. Reload to continue.');$('status').textContent='The graphics context was interrupted. Reload the page to restart the renderer.';});
   state.images=[demo(false),demo(true)];
   thumbnail(state.images[0],'sourceThumb');thumbnail(state.images[1],'nextThumb');
-  updateGlitchControls();refreshCurve();rebuildImages();updateSummary();requestAnimationFrame(loop);
+  $('brushSize').addEventListener('input',()=>fillRange($('brushSize')));
+  fillRange($('brushSize'));
+  updateImageInfo();refreshSort(false);updateGlitchControls();refreshCurve();rebuildImages();
+  updateSummary();playState(true);requestAnimationFrame(loop);
 })();

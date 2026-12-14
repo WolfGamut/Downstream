@@ -3,58 +3,88 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#2b2c30">
-  <title>Downstream — Pixel Sort Studio</title>
+  <meta name="theme-color" content="#26272b">
+  <title>Downstream Dev · Pixel Sort</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f3924b' d='M1 3h3v11H1zM6 1h3v19H6zm5 5h3v18h-3zm5-3h3v13h-3zm5-2h3v9h-3z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script defer src="engine.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><span class="brand-symbol">⇣</span><span>downstream</span></div>
-    <div class="header-right"><button id="saveFrame" class="button quiet">Save frame</button><button id="export" class="button accent">Export video</button></div>
+    <h1><svg class="icon logo" aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 3h3v11H1zM6 1h3v19H6zm5 5h3v18h-3zm5-3h3v13h-3zm5-2h3v9h-3zM1 16h3v3H1zm15 2h3v3h-3zm5-6h3v2h-3z"/></svg>Downstream <span>DEV</span></h1>
+    <div class="header-right">
+      <button id="saveFrame" class="button quiet" title="Save preview frame as PNG" aria-label="Save frame"><svg class="icon save" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.4"/><path d="m3 17 4-4 3 3 5-5 6 6"/></svg><span>Save frame</span></button>
+      <button id="export" class="button accent"><svg class="icon export" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Export video</button>
+    </div>
   </header>
-
   <main class="workspace">
     <section class="editor" aria-label="Animation preview">
-      <div class="section-top"><h1>Preview</h1><div class="preview-actions">
-        <button id="compare" class="button quiet" aria-pressed="false" title="Hold to see sorting without glitches">Hold to compare</button>
-        <button id="setFocus" class="button quiet" aria-pressed="false" title="Drag on the preview to position the focus">Focus</button>
-        <button id="toggleControls" class="button quiet" aria-controls="effectControls" aria-expanded="true">Hide controls</button>
-      </div></div>
-      <div class="stage" id="stage"><div class="canvas-wrap"><canvas id="preview" width="960" height="640" aria-label="Animated pixel sorting preview"></canvas>
+      <div class="preview-actions">
+        <div class="metadata"><span id="stageLabel">A → A</span><span id="resolution">960 × 640</span></div>
+        <button id="setFocus" aria-pressed="false" title="Position the focus on the preview" hidden>Focus</button>
+        <button id="peak" title="Pause at maximum sorting. Click again to return." aria-pressed="false"><svg class="icon peak" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 18h4l6-13 6 13h4"/><path d="M12 11v2m0 3v2"/></svg>Peak</button>
+        <button id="compare" title="Hold for motion without sorting or effects" aria-pressed="false"><svg class="icon compare" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 2v20"/><path fill="currentColor" stroke="none" d="M4 6h7v12H4z"/></svg>Compare</button>
+        <button id="toggleControls" aria-label="Hide controls" title="Hide controls" aria-controls="effectControls" aria-expanded="true"><svg class="icon expand" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/></svg></button>
+      </div>
+      <div class="stage" id="stage">
+        <div class="canvas-wrap"><canvas id="preview" width="960" height="640" aria-label="Animated pixel sorting preview"></canvas>
         <div id="focusOverlay" hidden><canvas id="paintLayer" hidden></canvas><span id="brushCursor" hidden></span><button id="focusHandle" aria-label="Focus point. Move with arrow keys." title="Drag or use arrow keys"></button></div>
-      </div><span class="stage-label" id="stageLabel">A → A</span><span class="resolution" id="resolution">960 × 640</span></div>
+      </div>
+        <span id="status" role="status"></span>
+      </div>
       <div class="transport">
-        <button id="restart" class="icon-button" aria-label="Restart loop" title="Restart loop">↤</button>
-        <button id="play" class="play-button" aria-label="Pause animation">Ⅱ</button>
-        <div class="time-display"><strong id="currentTime">0.00</strong><span> / <span id="totalTime">4.00</span> s</span></div>
+        <button id="restart" class="icon-button" aria-label="Restart loop" title="Restart loop"><svg class="icon restart" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z" fill="currentColor"/></svg></button>
+        <button id="play" class="play-button" aria-label="Pause animation" title="Play or pause (Space)"></button>
+        <div class="time-display"><strong id="currentTime">0.00</strong> / <span id="totalTime">4.00</span> s</div>
+        <div class="timeline-shell">
+          <div class="track"><div id="timelineLabels"></div><input id="timeline" aria-label="Timeline position" type="range" min="0" max="1000" value="0" step="1"></div>
+          <div id="glitchTrack" class="event-track" aria-label="Glitch events" hidden><span id="eventPlayhead" class="event-playhead"></span></div>
+        </div>
         <span id="phaseLabel" class="phase-label">Hold A</span>
       </div>
-      <div class="timeline-shell"><input id="timeline" aria-label="Timeline position" type="range" min="0" max="1000" value="0" step="1"><div id="timelineLabels" class="timeline-labels"><span>Start</span><span>Transition</span><span>End</span></div><div id="glitchTrack" class="event-track" aria-label="Glitch events" hidden><span id="eventPlayhead" class="event-playhead"></span></div></div>
-      <div class="preview-footer"><span id="status" role="status">Sample image</span><span>Space: play/pause</span></div>
     </section>
-
-    <aside class="controls" id="effectControls" aria-label="Effect controls">
+    <aside class="controls" id="effectControls" aria-label="Animation controls">
       <section class="control-section sources">
-        <div class="section-heading"><h2>Images</h2></div>
-        <label class="image-card" id="sourceCard"><img id="sourceThumb" alt="First image thumbnail"><span class="image-copy"><span class="micro-label">IMAGE A</span><strong id="sourceName">Sample A</strong><span>Choose image <b>＋</b></span></span><input id="sourceFile" type="file" accept="image/*" aria-label="Choose first image"></label>
-        <div class="field-caption">Next image</div>
-        <div class="segmented" aria-label="Incoming image"><button id="sameMode" class="selected" aria-pressed="true">Same image</button><button id="nextMode" aria-pressed="false">Second image</button></div>
-        <label class="image-card second-card" id="nextCard" hidden><img id="nextThumb" alt="Second image thumbnail"><span class="image-copy"><span class="micro-label">IMAGE B</span><strong id="nextName">Sample B</strong><span>Choose image <b>＋</b></span></span><input id="nextFile" type="file" accept="image/*" aria-label="Choose second image"></label>
-        <p class="help" id="sourceHelp" hidden>Image B is center-cropped to match A.</p>
+        <div class="section-heading"><h2><svg class="icon image" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg>Images</h2>
+          <div class="segmented" aria-label="Image mode"><button id="sameMode" class="selected" aria-pressed="true" title="Loop image A">One image</button><button id="nextMode" aria-pressed="false" title="Loop from A to B and back">Two images</button></div>
+        </div>
+        <div class="image-pair">
+          <label class="image-card" id="sourceCard">
+            <img id="sourceThumb" alt=""><span class="image-copy"><small>Image A</small><strong id="sourceName">Sample A</strong></span><svg class="icon add" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <input id="sourceFile" type="file" accept="image/*" aria-label="Choose image A">
+          </label>
+          <label class="image-card" id="nextCard" hidden>
+            <img id="nextThumb" alt=""><span class="image-copy"><small>Image B</small><strong id="nextName">Sample B</strong></span><svg class="icon add" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            <input id="nextFile" type="file" accept="image/*" aria-label="Choose image B">
+          </label>
+        </div>
+        <p class="help" id="sourceHelp" hidden>Image B is cropped to match A.</p>
       </section>
+      <section class="control-section sorting">
+        <div class="section-heading"><h2><svg class="icon sort" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v8M8 4v15M12 4v9M16 4v16M20 4v6"/></svg>Pixel sort</h2>
+          <div class="sort-actions">
+            <button id="undoSort" title="Undo sort change" aria-label="Undo sort change" disabled><svg class="icon undo" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8 8 0 1 1 3 8"/></svg></button>
+            <button id="redoSort" title="Redo sort change" aria-label="Redo sort change" disabled><svg class="icon redo" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 4v6h-6m6 0a8 8 0 1 0-3 8"/></svg></button>
+            <button id="resetSort" title="Restore Classic and reset brightness range">Reset</button>
+          </div>
+        </div>
+        <div class="presets segmented" role="group" aria-label="Sorting presets">
+          <button data-preset="soft">Soft</button><button data-preset="cascade" class="selected">Classic</button><button data-preset="shred">Strong</button>
+        </div>
+        <label class="slider-field"><span>Distortion <output id="strengthValue">85%</output></span><input id="strength" type="range" min="0" max="100" step="1" value="85"></label>
+        <label class="slider-field"><span>Streak length <output id="lengthValue">30%</output></span><input id="length" type="range" min="3" max="80" step="1" value="30"></label>
+        <label class="slider-field"><span>Sort width <output id="widthValue">1 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="1"></label>
+        <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
+        <p class="help notice" id="sortNotice" role="status" hidden></p>
+        <details class="advanced" id="selection">
+          <summary>Selection &amp; order <span id="rangeHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
+          <label class="select-field">Sort by<select id="sortKey"><option value="brightness">Brightness</option><option value="hue">Hue</option><option value="saturation">Saturation</option></select></label>
+          <label class="slider-field"><span>Dark cutoff <output id="lowerValue">0%</output></span><input id="lower" type="range" min="0" max="99" value="0"></label>
+          <label class="slider-field"><span>Light cutoff <output id="upperValue">100%</output></span><input id="upper" type="range" min="1" max="100" value="100"></label>
 
-      <section class="control-section looks">
-        <div class="section-heading"><h2>Glitch</h2><div class="look-actions">
-          <button id="undoLook" disabled title="Restore previous mix">Undo</button>
-          <button id="shuffleLook" title="Generate a new mix">Shuffle</button>
-        </div></div>
-        <div id="lookGrid" class="look-grid" role="group" aria-label="Glitch looks"></div>
-        <label class="select-field glitch-look">Preset<select id="glitchPreset" aria-label="Glitch preset"><option value="clean">Off</option><option value="mixed" selected>Mixed</option><option value="freeze">Freeze + release</option><option value="bent">Bent streams</option><option value="blocks">Block corruption</option><option value="feedback">Feedback</option><option value="chromatic">RGB + trails</option><option value="broken">Tearing + bursts</option><option value="digital">All effects</option><option value="custom" disabled>Custom</option></select></label>
-        <label class="slider-field"><span>Glitch amount <output id="glitchAmountValue">70%</output></span><input id="glitchAmount" aria-label="Glitch amount" type="range" min="0" max="100" value="70"></label>
-        <label class="slider-field"><span>Pattern scale <output id="lookScaleValue">100%</output></span><input id="lookScale" aria-label="Pattern scale" type="range" min="35" max="250" value="100" step="5"></label>
-        <label class="select-field">Apply to<select id="scope" aria-label="Glitch region"><option value="all">Entire image</option><option value="inside">Inside focus</option><option value="outside">Outside focus</option><option value="paint">Painted area</option><option value="invert">Unpainted area</option><option value="edges">Edges</option><option value="lights">Highlights</option><option value="darks">Shadows</option></select></label>
+          <button class="button quiet" id="showRange" aria-pressed="false" title="Teal marks sortable pixels within the active region">Show eligible pixels</button>
+          <label class="select-field">Region<select id="scope" aria-label="Region"><option value="all">Entire image</option><option value="inside">Inside focus</option><option value="outside">Outside focus</option><option value="paint">Painted area</option><option value="invert">Unpainted area</option><option value="edges">Edges</option><option value="lights">Highlights</option><option value="darks">Shadows</option></select></label>
         <div id="maskTools" hidden>
           <div class="segmented"><button id="brush" class="selected" aria-pressed="true">Paint</button><button id="eraser" aria-pressed="false">Erase</button><button id="editMask" aria-pressed="true">Done</button></div>
           <label class="slider-field"><span>Brush size <output id="brushSizeValue">18%</output></span><input id="brushSize" aria-label="Brush size" type="range" min="1" max="75" value="18"></label>
@@ -66,57 +96,13 @@
           <label class="slider-field" id="radiusField"><span>Focus radius <output id="focusSizeValue">35%</output></span><input id="focusSize" aria-label="Focus radius" type="range" min="5" max="100" value="35"></label>
           <div class="focus-actions"><span id="focusPosition"></span><button id="centerFocus">Center</button><button id="finishFocus">Done</button></div>
         </div>
-        <details class="advanced" id="lookMixer"><summary>Mix looks <span>＋</span></summary><div class="glitch-components" id="lookSliders"></div></details>
-      </section>
-      <section class="control-section">
-        <div class="section-heading"><h2>Sorting</h2></div>
-        <div class="presets" aria-label="Effect presets"><button data-preset="soft">Mild</button><button data-preset="cascade" class="selected">Medium</button><button data-preset="shred">Strong</button></div>
-        <label class="slider-field"><span>Sort strength <output id="strengthValue">85%</output></span><input id="strength" type="range" min="0" max="100" step="1" value="85"></label>
-        <label class="slider-field"><span>Streak length <output id="lengthValue">30%</output></span><input id="length" type="range" min="3" max="80" step="1" value="30"></label>
-        <label class="slider-field"><span>Sort width <output id="widthValue">4 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="4" aria-describedby="widthHelp"></label>
-        <p class="help compact-help" id="widthHelp">Preview pixels; scales with export size.</p>
-        <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
-        <details class="advanced"><summary>Sorting details <span>＋</span></summary><label class="select-field">Sort by<select id="sortKey"><option value="brightness">Brightness</option><option value="hue">Hue</option><option value="saturation">Saturation</option></select></label><label class="slider-field"><span>Dark cutoff <output id="lowerValue">0%</output></span><input id="lower" type="range" min="0" max="99" value="0"></label><label class="slider-field"><span>Light cutoff <output id="upperValue">100%</output></span><input id="upper" type="range" min="1" max="100" value="100"></label><p class="help">Pixels outside these cutoffs are not sorted.</p></details>
-      </section>
-
-      <section class="control-section glitch-section">
-        <div class="section-heading"><h2>Motion &amp; color</h2></div>
-        <div class="glitch-components motion-components">
-          <label class="slider-field"><span>Freeze / release <output id="freezeAmountValue">75%</output></span><input id="freezeAmount" aria-label="Freeze and release" type="range" min="0" max="100" value="75"></label>
-          <label class="slider-field"><span>Time displacement <output id="timeDisplaceValue">50%</output></span><input id="timeDisplace" aria-label="Time displacement" type="range" min="0" max="100" value="50"></label>
-          <label class="slider-field"><span>Bent streams <output id="bendAmountValue">55%</output></span><input id="bendAmount" aria-label="Bent streams" type="range" min="0" max="100" value="55"></label>
-          <label class="slider-field"><span>Block corruption <output id="blockDamageValue">30%</output></span><input id="blockDamage" aria-label="Block corruption" type="range" min="0" max="100" value="30"></label>
-          <label class="slider-field"><span>Feedback <output id="feedbackAmountValue">25%</output></span><input id="feedbackAmount" aria-label="Feedback" type="range" min="0" max="100" value="25"></label>
-        </div>
-        <details class="advanced"><summary>Color and tearing <span>＋</span></summary>
-          <label class="slider-field"><span>RGB drag <output id="rgbDragValue">65%</output></span><input id="rgbDrag" aria-label="RGB drag" type="range" min="0" max="100" value="65"></label>
-          <label class="slider-field"><span>Slice tearing <output id="sliceTearValue">20%</output></span><input id="sliceTear" aria-label="Slice tearing" type="range" min="0" max="100" value="20"></label>
-          <label class="slider-field"><span>Echo trails <output id="echoTrailValue">35%</output></span><input id="echoTrail" aria-label="Echo trails" type="range" min="0" max="100" value="35"></label>
-        </details>
-        <details class="advanced"><summary>Size and timing <span>＋</span></summary>
-          <label class="slider-field"><span>Block size <output id="blockSizeValue">64 px</output></span><input id="blockSize" aria-label="Glitch block size" type="range" min="16" max="160" value="64"></label>
-          <label class="slider-field"><span>Freeze length <output id="freezeLengthValue">18%</output></span><input id="freezeLength" aria-label="Freeze length" type="range" min="5" max="30" value="18"></label>
-          <label class="slider-field"><span>Glitch density <output id="glitchDensityValue">65%</output></span><input id="glitchDensity" aria-label="Glitch density" type="range" min="0" max="100" value="65"></label>
-          <label class="select-field">Rhythm<select id="glitchRhythm" aria-label="Glitch rhythm"><option value="flow">Continuous</option><option value="bursts">Bursts</option></select></label>
-          <div class="seed-row"><label for="glitchSeed">Seed</label><input id="glitchSeed" aria-label="Glitch seed" type="number" min="1" max="9999" step="1" value="42"><button id="newSeed" class="button quiet">New seed</button></div>
-        </details>
-        <details class="advanced events-panel" id="eventEditor"><summary>Events <span id="eventCount">0</span></summary>
-          <div class="event-actions"><label class="check-field"><input id="eventsOnly" type="checkbox">Events only</label><button id="addEvent" class="button quiet">Add event</button></div>
-          <label class="select-field" id="eventSelection" hidden>Selected<select id="eventSelect" aria-label="Selected glitch event"></select></label>
-          <fieldset id="eventFields" hidden>
-            <label class="select-field">Effect<select id="eventType" aria-label="Event effect"></select></label>
-            <div class="number-grid event-times"><label>Start (s)<div class="number-unit"><input id="eventStart" aria-label="Event start in seconds" type="number" min="0" step="0.05"></div></label><label>Duration (s)<div class="number-unit"><input id="eventDuration" aria-label="Event duration in seconds" type="number" min="0.05" step="0.05"></div></label></div>
-            <label class="slider-field"><span>Intensity <output id="eventStrengthValue">100%</output></span><input id="eventStrength" aria-label="Event intensity" type="range" min="0" max="100" value="100"></label>
-            <div class="event-actions"><button id="showEvent" class="button quiet">Show event</button><button id="removeEvent" class="button quiet">Remove</button></div>
-          </fieldset>
-          <p class="help">Drag to move. Select to edit. Events play during transitions.</p>
         </details>
       </section>
-
       <section class="control-section timing-section">
-        <div class="section-heading"><h2>Timing</h2></div>
+        <div class="section-heading"><h2><svg class="icon time" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6l4 2"/></svg>Timing</h2><span id="loopSummary"></span></div>
         <div class="number-grid"><label>Travel time<div class="number-unit"><input id="duration" type="number" min="0.5" max="20" value="3" step="0.5" aria-label="Travel duration in seconds"><span>sec</span></div></label><label>Hold per image<div class="number-unit"><input id="hold" type="number" min="0" max="10" value="1" step="0.25" aria-label="Hold duration in seconds"><span>sec</span></div></label></div>
-        <label class="select-field easing-field">Motion curve<select id="easing" aria-label="Motion curve preset"><option value="surge">Fast middle</option><option value="smooth">Ease in/out</option><option value="late">Late peak</option><option value="early">Early peak</option><option value="dip">Slow middle</option><option value="linear">Linear</option><option value="custom" disabled>Custom</option></select></label>
+        <label class="select-field easing-field">Motion curve<select id="easing" aria-label="Motion curve preset"><option value="surge">Fast middle</option><option value="smooth" selected>Ease in/out</option><option value="late">Late peak</option><option value="early">Early peak</option><option value="dip">Slow middle</option><option value="linear">Linear</option><option value="custom" disabled>Custom</option></select></label>
+        <details class="advanced" id="editCurve"><summary>Edit curve <svg class="mini-curve" viewBox="0 0 100 28" aria-hidden="true"><path id="miniCurve"/></svg><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
         <div class="curve-editor" aria-label="Motion curve editor">
           <div class="curve-heading"><span>DISTANCE ↑</span><button id="resetCurve" type="button">Reset curve</button></div>
           <svg id="curveEditor" viewBox="0 0 280 202" aria-label="Easing curve with draggable start and finish handles" aria-describedby="curveHelp">
@@ -140,9 +126,54 @@
             <fieldset><legend>Finish handle <span class="handle-dot purple-dot"></span></legend><label>Time<input id="curveX2" aria-label="Finish handle time" type="number" min="0" max="1" step="0.01" value="0.18"></label><label>Distance<input id="curveY2" aria-label="Finish handle distance" type="number" min="0" max="1" step="0.01" value="1"></label></fieldset>
           </div>
         </div>
-        <p class="help" id="curveHelp">Drag handles. Steeper = faster. Arrows: 0.01; Shift: 0.05.</p>
-        <p class="help" id="loopSummary">A → A · 4 s</p>
+        <p class="help" id="curveHelp">Drag a handle or use the arrow keys.</p>
+        </details>
       </section>
+      <details class="control-section looks" id="experimental">
+        <summary><h2><svg class="icon fx" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6z"/></svg>Experimental</h2><span id="fxState">Off</span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
+        <div class="section-heading">
+          <h3>Glitch effects</h3>
+          <div class="look-actions">
+            <button id="undoLook" disabled title="Restore previous mix">Undo</button>
+            <button id="shuffleLook" title="Generate a new mix">Shuffle</button>
+          </div>
+        </div>
+        <div id="lookGrid" class="look-grid" role="group" aria-label="Glitch looks"></div>
+        <label class="select-field glitch-look">Preset<select id="glitchPreset" aria-label="Glitch preset"><option value="clean" selected>Off</option><option value="mixed">Mixed</option><option value="freeze">Freeze + release</option><option value="bent">Bent streams</option><option value="blocks">Block corruption</option><option value="feedback">Feedback</option><option value="chromatic">RGB + trails</option><option value="broken">Tearing + bursts</option><option value="digital">All effects</option><option value="custom" disabled>Custom</option></select></label>
+        <label class="slider-field"><span>Glitch amount <output id="glitchAmountValue">0%</output></span><input id="glitchAmount" aria-label="Glitch amount" type="range" min="0" max="100" value="0"></label>
+        <label class="slider-field"><span>Pattern scale <output id="lookScaleValue">100%</output></span><input id="lookScale" aria-label="Pattern scale" type="range" min="35" max="250" value="100" step="5"></label>
+        <p class="help notice" id="fxNotice" hidden></p>
+        <details class="advanced" id="lookMixer"><summary>Mix effects <span>＋</span></summary><div class="glitch-components" id="lookSliders"></div></details>
+        <details class="advanced" id="motionMixer"><summary>Motion &amp; color <span>＋</span></summary><div class="glitch-components motion-components">
+          <label class="slider-field"><span>Freeze / release <output id="freezeAmountValue">75%</output></span><input id="freezeAmount" aria-label="Freeze and release" type="range" min="0" max="100" value="75"></label>
+          <label class="slider-field"><span>Time displacement <output id="timeDisplaceValue">50%</output></span><input id="timeDisplace" aria-label="Time displacement" type="range" min="0" max="100" value="50"></label>
+          <label class="slider-field"><span>Bent streams <output id="bendAmountValue">55%</output></span><input id="bendAmount" aria-label="Bent streams" type="range" min="0" max="100" value="55"></label>
+          <label class="slider-field"><span>Block corruption <output id="blockDamageValue">30%</output></span><input id="blockDamage" aria-label="Block corruption" type="range" min="0" max="100" value="30"></label>
+          <label class="slider-field"><span>Feedback <output id="feedbackAmountValue">25%</output></span><input id="feedbackAmount" aria-label="Feedback" type="range" min="0" max="100" value="25"></label>
+
+          <label class="slider-field"><span>RGB drag <output id="rgbDragValue">65%</output></span><input id="rgbDrag" aria-label="RGB drag" type="range" min="0" max="100" value="65"></label>
+          <label class="slider-field"><span>Slice tearing <output id="sliceTearValue">20%</output></span><input id="sliceTear" aria-label="Slice tearing" type="range" min="0" max="100" value="20"></label>
+          <label class="slider-field"><span>Echo trails <output id="echoTrailValue">35%</output></span><input id="echoTrail" aria-label="Echo trails" type="range" min="0" max="100" value="35"></label>
+        </div></details>
+        <details class="advanced" id="fxSettings"><summary>Size and timing <span>＋</span></summary>
+          <label class="slider-field"><span>Block size <output id="blockSizeValue">64 px</output></span><input id="blockSize" aria-label="Glitch block size" type="range" min="16" max="160" value="64"></label>
+          <label class="slider-field"><span>Freeze length <output id="freezeLengthValue">18%</output></span><input id="freezeLength" aria-label="Freeze length" type="range" min="5" max="30" value="18"></label>
+          <label class="slider-field"><span>Glitch density <output id="glitchDensityValue">65%</output></span><input id="glitchDensity" aria-label="Glitch density" type="range" min="0" max="100" value="65"></label>
+          <label class="select-field">Rhythm<select id="glitchRhythm" aria-label="Glitch rhythm"><option value="flow">Continuous</option><option value="bursts">Bursts</option></select></label>
+          <div class="seed-row"><label for="glitchSeed">Seed</label><input id="glitchSeed" aria-label="Glitch seed" type="number" min="1" max="9999" step="1" value="42"><button id="newSeed" class="button quiet">New seed</button></div>
+        </details>
+        <details class="advanced events-panel" id="eventEditor"><summary>Events <span id="eventCount">0</span></summary>
+          <div class="event-actions"><label class="check-field"><input id="eventsOnly" type="checkbox">Events only</label><button id="addEvent" class="button quiet">Add event</button></div>
+          <label class="select-field" id="eventSelection" hidden>Selected<select id="eventSelect" aria-label="Selected glitch event"></select></label>
+          <fieldset id="eventFields" hidden>
+            <label class="select-field">Effect<select id="eventType" aria-label="Event effect"></select></label>
+            <div class="number-grid event-times"><label>Start (s)<div class="number-unit"><input id="eventStart" aria-label="Event start in seconds" type="number" min="0" step="0.05"></div></label><label>Duration (s)<div class="number-unit"><input id="eventDuration" aria-label="Event duration in seconds" type="number" min="0.05" step="0.05"></div></label></div>
+            <label class="slider-field"><span>Intensity <output id="eventStrengthValue">100%</output></span><input id="eventStrength" aria-label="Event intensity" type="range" min="0" max="100" value="100"></label>
+            <div class="event-actions"><button id="showEvent" class="button quiet">Show event</button><button id="removeEvent" class="button quiet">Remove</button></div>
+          </fieldset>
+          <p class="help">Events play during transitions.</p>
+        </details>
+      </details>
     </aside>
   </main>
   <dialog id="exportDialog">
@@ -155,7 +186,7 @@
     <div class="export-spec" id="exportSpec"></div><p id="exportSizeHelp" class="help"></p>
     <progress id="exportProgress" max="1" value="0" hidden></progress>
     <p id="exportStatus" class="help" role="status"></p>
-    <p class="help export-local-note">Keep Start Prototype.cmd running.</p>
+    <p class="help export-local-note">Keep Start Downstream Dev.cmd running.</p>
     <div class="dialog-actions"><button id="cancelExport" class="button quiet">Close</button><button id="startExport" class="button accent">Export MP4</button></div>
   </dialog>
 </body>

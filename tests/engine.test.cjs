@@ -53,10 +53,11 @@ test('a partial band at the right edge has valid complete mappings',()=>{
   assert.deepEqual(columnIndices(map,3,4,2),[1,3,2,0]);
   assert.deepEqual(columnIndices(map,3,4,0),columnIndices(map,3,4,1));
 });
-test('a threshold-protected pixel remains fixed even when neighbors belong to a wide band',()=>{
+test('a threshold protects only its own column in a wide band',()=>{
   const data=grayImage([[180,160],[0,120],[150,140],[100,80]]);
   const map=buildMap(data,2,4,{...allPixels,width:2,lower:.1});
-  for(let x=0;x<2;x++)assert.deepEqual(columnIndices(map,2,4,x),[0,1,3,2]);
+  assert.deepEqual(columnIndices(map,2,4,0),[0,1,3,2]);
+  assert.deepEqual(columnIndices(map,2,4,1),[3,1,2,0]);
 });
 test('glitch envelope is zero for clean holds and loop endpoints at any seed or rhythm',()=>{
   for(const seed of [1,42,9999])for(const bursts of [false,true]){

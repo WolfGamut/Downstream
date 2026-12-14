@@ -33,11 +33,29 @@ function createServer() {
   return server;
 }
 if(require.main===module){
+  const address='http://127.0.0.1:8769';
+  const launch=process.argv.includes('--open')&&process.platform==='win32';
+  function openEditor(){
+    require('node:child_process').spawn('cmd.exe',['/c','start','',address],{windowsHide:true,stdio:'ignore'});
+  }
   const server=createServer();
-  server.on('error',error=>{console.error(error.message);process.exitCode=1;});
-  server.listen(8768,'127.0.0.1',()=>{
-    console.log('Downstream is ready at http://127.0.0.1:8768');
-    if(process.argv.includes('--open')&&process.platform==='win32')require('node:child_process').spawn('cmd.exe',['/c','start','','http://127.0.0.1:8768'],{windowsHide:true,stdio:'ignore'});
+  server.on('error',async error=>{
+    // A second launch should open the existing editor, without restarting it.
+    if(launch&&error.code==='EADDRINUSE'){
+      try{
+        const response=await fetch(address,{redirect:'error',signal:AbortSignal.timeout(2000)});
+        if(response.ok&&(await response.text()).includes('<title>Downstream Dev · Pixel Sort</title>')){
+          openEditor();return;
+        }
+      }catch{
+        console.error('Could not reach Downstream Dev. Please check the firewall.');
+      }
+    }
+    console.error(error.message);process.exitCode=1;
+  });
+  server.listen(8769,'127.0.0.1',()=>{
+    console.log('Downstream Dev is ready at '+address);
+    if(launch)openEditor();
   });
   let stopping=false;
   async function stop(){if(stopping)return;stopping=true;await server.exports.close();server.close(()=>process.exit(0));server.closeAllConnections();}

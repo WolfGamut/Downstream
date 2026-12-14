@@ -1,62 +1,53 @@
-# Downstream — pixel sort conveyor prototype
+# Downstream Dev 0.2
 
-A local browser prototype. Images travel down; the incoming image enters from the top. The UI has no third-party JavaScript packages, fonts, or remote images. Export uses a verified, project-local FFmpeg executable. Images and rendered video never leave this computer.
+Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
-## Start
+The app runs locally with Node.js and a browser supporting WebGL 2. No package installation is needed. Images, masks and settings are held in browser memory. Reloading the page clears them. A backup of the app does not save an editing session.
 
-Double-click **Start Prototype.cmd**, or run `npm start` in this folder and open http://127.0.0.1:8768. Node.js runs the server, which listens only on the local machine. Leave the launcher window running while using the app, especially during export; close it to stop the server.
+## Classic
 
-If local connectivity fails, check your firewall rules before changing anything. This project does not change firewall settings.
+1. Choose an image in the side panel or drop it onto the preview. Drop two images together or select **Two images** to make an A → B → A loop. B is center-cropped to match A if needed.
+2. Try **Soft**, **Classic** or **Strong** to adjust the four sorting controls as a group. These presets preserve your selection, sort key, timing and effects.
+3. Click **Peak** to pause near the middle of the current transition's movement. Click again to restore the previous time and playback state. Editing on a paused hold opens Peak automatically.
+4. Hold **Compare** to see the images moving without sorting, stagger, masks or effects at the same point on the timeline.
+5. Scrub to pause. Space toggles playback. The arrow keys step by 1/30 second when a form control is not focused. Gray sections of the timeline are holds. Colored sections are travel.
 
-## Use
+The early prototype sorted each column independently and staggered groups of five. Classic restores that behavior at 1 px width, 85% distortion, 30% streak length and 25% stagger with Ease in/out. The comparison uses the two built-in samples at 2.56 seconds in an eight-second loop.
 
-- Click the first image card (or drop a file on it) to choose an image.
-- The preview fits the available window space while preserving the image aspect ratio. **Hide controls** expands it across the window; **Show controls** restores the panel. On narrow screens, controls appear below the preview.
-- Select **Same image** for A → A, or **Second image** for a full A → B → A loop. Built-in procedural samples let you try both immediately.
-- Pick a thumbnail under **Glitch**. Each one renders your images at 46% of the first transition, with the whole frame selected. **Mix looks** adjusts each effect individually. **Pattern scale** changes the size of streaks, lines, twists, shards, threads and dots. Picking a look from a paused hold moves the playhead into the transition.
-- **Melt** draws color downward from bright edges. **Relief** turns brightness into raised scan lines. **Vortex** twists the image around a movable center. **Glass** refracts the transition through falling shards. **Weave** crosses earlier and later moments of the transition. **Print** separates colors into halftone dots with shifting registration.
-- Try **Vortex + relief**, **Glass + print** or **Melt + weave** in the preset menu. **Shuffle** combines two looks and one motion or color effect. **Undo** restores earlier mixes, including the seed and region. Press and hold **Hold to compare** to see the underlying sort at the current time. Release to return to the mix.
-- Use **Apply to** for edges, highlights, shadows or the inside or outside of a circle. **Focus** lets you drag the center in the preview or use the arrow keys. With Vortex, this also moves the center of rotation. **Include sorting in mask** makes the unselected area travel as a clean image. Turn it off to keep sorting everywhere.
-- Choose **Painted area** to brush the effect onto the preview or **Unpainted area** to protect what you paint. **Move mask with image** pauses at a clean frame for tracing and carries the same mask down with both images using the motion curve. It follows the conveyor, without tracking objects or individual delayed strips. The default brush stays fixed on screen. Paint, erase, adjust brush size, undo strokes or undo a clear. **Done** or Escape hides the guide. Guides never appear in exports.
-- Adjust sort strength, streak length, **Sort width** (1–64 preview pixels), column stagger, and optional brightness cutoffs / sort key. Wider bands share a sorting order and move together, preserving the horizontal detail in each ribbon. Threshold-protected or transparent pixels protect their row across a band.
-- **Glitch amount** scales all glitch effects and events; zero disables them. **Freeze / release** holds seeded blocks and catches them up. **Time displacement** gives strips different speeds. **Bent streams** curves and folds the streaks horizontally. **Block corruption** displaces tiles, reduces detail, and bleeds color. **Feedback** repeats transformed image fragments from earlier phases.
-- Presets include Mixed, Freeze + release, Bent streams, Block corruption, Feedback, and the previous color/tearing mixes. Presets update the glitch mixer and enable continuous effects; existing events are retained. **Color and tearing** contains RGB drag, Slice tearing, and Echo trails.
-- **Size and timing** contains Block size (preview pixels, scaled for export), Freeze length (fraction of travel), density, rhythm, and seed. **New seed** changes the repeatable variation. Burst rhythm gates spatial/color effects; freeze and time displacement use fixed timing curves to preserve forward progress. All effects clear at transition endpoints and during holds.
-- Under **Motion & color → Events**, choose **Add event**. All six looks, the individual motion and color controls, and a combined Burst can be scheduled. Set start and duration in seconds and adjust intensity. The event starts at the playhead, snapped into travel when necessary. **Show event** seeks to its center. **Remove** deletes it. Up to 12 events are supported. Overlapping events use separate rows.
-- Event blocks appear beneath the timeline. Drag them horizontally or focus one and use Left/Right to move by 1/30 second (Shift: 0.25 second). Selecting a block opens its editor. **Events only** disables the continuous mixer while retaining scheduled effects. Events follow the complete A → A or A → B → A loop, and scale proportionally when its duration changes. Overlapping spatial/color events use the strongest intensity; temporal windows combine. Effects scheduled during holds remain inactive so the image stays intact.
-- **Travel time** controls each transition; **Hold per image** controls the pause before it. A two-image loop contains two holds and two transitions.
-- Under **Timing**, use the **Motion curve** editor to shape acceleration across the entire transition. Drag the orange start handle and purple finish handle, or enter their time/distance coordinates (0–1). A steeper curve means faster motion; the teal speed graph shows acceleration and slowdown, and a playhead follows the transition. Focus a handle and use arrow keys for 0.01 steps, or Shift + arrow for 0.05 steps.
-- The default **Fast middle** starts and finishes slowly with a speed peak at the center. Other presets are Ease in/out, Late peak, Early peak, Slow middle, and Linear. **Reset curve** restores Fast middle. Each band follows the curve after its stagger delay. The curve applies to preview and export.
-- Play/pause with the button or Space. Drag the timeline to pause and inspect any moment. Left/right arrows step 1/30 second when a form control is not focused.
-- **Save frame** downloads a PNG at the preview size.
-- **Export video** defaults to **MP4 (H.264)** at the **original photo resolution**. WebM (VP9) is also available. Choose 24, 30, or 60 fps, High or Standard quality, and optionally limit the long edge to 3840, 1920, or 960 pixels. Smaller photos are never enlarged.
-- Export regenerates images and sorting maps at the requested size, then renders every frame at an exact timeline position. It does not record the screen or upscale the 960-pixel preview. Full-size sorting runs in a worker so cancellation remains available. Sort widths scale with resolution to retain the broad appearance of the preview; the actual full-size pixels are sorted again.
-- The first photo sets the output dimensions. The second image is center-cropped to match. Odd dimensions gain one black pixel on the right/bottom to support common H.264/VP9 players, with no stretching. The export dialog shows the exact encoded dimensions.
-- **Cancel export** stops preparation/encoding and discards temporary output. The previous preview resolution and timeline position are restored after success, cancellation, or a recoverable error. Export can take longer than the video duration; hiding the tab may slow rendering but will not drop frames.
+## Sorting controls
 
-## FFmpeg provenance
+| Control | Action |
+| --- | --- |
+| Distortion | Moves pixels toward their sorted positions. At zero the image still travels with the selected stagger. |
+| Streak length | Caps each sorted run as a fraction of the image height. |
+| Sort width | Shares a sorting order across 1–64 preview columns. The width scales with export resolution. |
+| Column stagger | Delays groups of columns while the image moves down. |
+| Selection & order | Sets the sort key, brightness cutoffs and spatial region. |
 
-The local copy is **Gyan Windows Essentials 9.0.2**, obtained through the Windows provider linked on [FFmpeg's official download page](https://ffmpeg.org/download.html). No npm wrapper, installer, system PATH change, automatic update, or runtime network download is used.
+Double-click a sorting slider to restore its default. **Reset** restores the four sliders, brightness order and the full brightness range. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
-- Archive: [ffmpeg-9.0.2-essentials_build.zip](https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip)
-- Published [SHA-256](https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip.sha256): `60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba`
-- The downloaded archive matched this hash before extraction/execution. Executable hashes and source URLs are recorded in `tools/ffmpeg-provenance.json`; the server checks the FFmpeg executable against that record at startup and refuses encoding on mismatch.
-- A same-site checksum verifies agreement with the provider's published bytes, not independent authentication if both the download and checksum source were compromised. This is not an FFmpeg-project signature of the Windows binary.
-- The distribution, including its license/readme files, is kept in `tools/ffmpeg-9.0.2-essentials_build/`. It is ignored by Git. A new checkout needs that same verified distribution placed there; the app never downloads it automatically.
+Brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and videos.
 
-The local export API accepts only loopback Host values, rejects foreign origins, and requires a per-server session token. FFmpeg receives raw rendered frames through stdin, fixed argument arrays, and no user-provided paths or shell commands. Temporary videos live in `.exports/`, are deleted after download/cancellation, and abandoned jobs expire after 15 minutes while the server is running. An abrupt process/power loss can leave a temporary file in that folder.
+**Region** controls where the result appears. Choose a circular focus, highlights, shadows, edges or paint a mask on the image. **Move mask with image** follows the conveyor and uses the same strokes on both photos. Use **Done** or Escape to finish painting.
 
-## Prototype boundaries
+## Timing
 
-- GPU preview uses WebGL 2 and remains limited to 960 pixels on the long edge. Export renders at the selected size, subject to the current GPU's texture/viewport limits, 16,384 pixels per side, and 100 megapixels. Unsupported sizes fail visibly rather than silently downscaling. Full-resolution export needs more memory and time. Transparent image areas use a dark background.
-- CPU preprocessing sorts actual pixel indices in vertical brightness-selected segments, producing a lookup map. A shader moves two image tiles down and interpolates sampling coordinates toward the sorted map during transit. This is an artistic flow effect; intermediate frames can stretch or repeat pixels. Endpoint frames restore the source image at the preview resolution.
-- Randomness is seeded, so scrubbing is repeatable. Echoes sample earlier transition phases analytically rather than accumulating previous rendered frames. The same time and seed produce the same preview and export rendering. Column staggering and easing are applied to forward transition progress; the whole transition never reverses.
-- Freeze/time effects use fixed, bounded progress curves. Scheduled temporal events are clipped to each transition. Feedback samples four copies with scaling, rotation, mirroring, and earlier phase offsets. Block corruption is a shader effect. Every effect uses the same shader and event timing for preview and full-resolution export.
-- Motion uses an editable cubic Bézier curve. The CPU inverts its time coordinate and builds a 2,048-sample, 16-bit lookup texture, which the shader interpolates for both current and echo samples. This keeps scrubbing deterministic and avoids solving a Bézier curve for every pixel. The preview graph uses the same curve; the speed graph displays its approximate derivative relative to the average speed of one band.
-- Export uses GPU rendering plus CPU FFmpeg encoding (libx264 or libvpx-vp9); it does not require hardware video-encoder support for large photo sizes. Frame count is the nearest whole number to duration × fps; the dialog shows the resulting video duration. H.264/VP9 are lossy, so clean endpoints retain their image composition but video pixels are not lossless PNG copies. Some players may not support very large photo-sized videos; 3840/1920-pixel exports are available for compatibility.
-- Image analysis and painted masks use the preview grid, up to 960 pixels on the long edge. Full-size export keeps those features aligned and samples the original photos and full-size sorting maps. Fine brush edges can look softer at full resolution.
-- Images, masks and settings are held only in browser memory and are lost on reload.
+Travel time and hold are per image. **Edit curve** opens the Bézier editor. Drag the handles, use arrow keys or enter time and distance from 0 to 1. The speed graph shows how quickly the image moves. Reset curve restores Ease in/out. Custom curves change when Peak occurs. Stagger gives each group a slightly different peak.
+
+## Experimental
+
+Effects start off. Open **Experimental** to see six thumbnails rendered from your images. Pick a thumbnail, use a preset or adjust the mixers. **Off** disables continuous effects and scheduled events. A zero amount or density mutes the effects.
+
+**Add event** schedules an effect during travel and activates it even when starting from Off. Drag its block below the timeline or use the start and duration fields. Events scale with the loop. **Events only** silences the continuous mix. Up to 12 events can overlap. Events on a hold have no effect.
+
+## Export
+
+- **Save frame** downloads a PNG at preview resolution, up to 960 pixels on the long edge.
+- **Export video** defaults to MP4 with H.264 at image A's original resolution. WebM with VP9, 24/30/60 fps, two quality levels and smaller dimensions are available. Odd image sizes are padded by one pixel as needed for encoding.
+- Export regenerates the sort at the requested size and renders every frame. The preview, mask and full-resolution output can differ in fine detail. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
+- The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary videos. A fresh Git checkout needs the same verified distribution in the tools folder.
+- Export uses a same-origin loopback service with a session token. Temporary files in `.exports/` are removed after completion or cancellation. Abandoned jobs expire after 15 minutes while the server is running. Abrupt shutdowns can leave files behind.
 
 ## Checks
 
-`npm test` checks sorting, feature maps, mask alignment, timing, easing, event mixing and layout, export dimensions, local access restrictions, cancellation, cleanup, and real MP4/WebM files with FFmpeg/ffprobe (codec, dimensions, frame count, timing, and orientation). The encoder checks require the verified local distribution. `npm run check` checks JavaScript syntax. No npm installation step is needed.
+Run `npm run check` and `npm test` from this directory. The tests include real MP4 and WebM encoding and decoding with the local executables.

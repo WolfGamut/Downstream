@@ -218,40 +218,68 @@
     const limit = Math.max(2, Math.round(height * options.length));
     const bandWidth = clamp(Math.round(options.width || 1), 1, width);
     const keys = new Float32Array(height);
-    const eligible = new Uint8Array(height);
-    function write(x, y, sourceY) {
-      const code = Math.round(sourceY / Math.max(1, height - 1) * 65535);
-      const at = (y * width + x) * 4;
-      map[at] = code >> 8; map[at + 1] = code & 255; map[at + 2] = 0; map[at + 3] = 255;
-    }
+    const order = new Uint32Array(height);
+    const runStart = new Int32Array(height);
+    const next = new Uint32Array(height);
+    const codes = new Uint16Array(height);
+    const sources = new Uint16Array(height);
+    for (let y = 0; y < height; y++) codes[y] = Math.round(y / Math.max(1, height - 1) * 65535);
+    const compare = (a,b) => keys[a] - keys[b] || a - b;
     for (let x = 0; x < width; x += bandWidth) {
       const bandEnd = Math.min(width, x + bandWidth);
+      let shared = true, rows = 0;
+      // The band shares a sort key. Protected pixels don't contribute to it
+      // and only break the vertical run in their own column.
       for (let y = 0; y < height; y++) {
-        keys[y] = 0; eligible[y] = 1;
+        let count = 0;
+        keys[y] = 0;
         for (let column = x; column < bandEnd; column++) {
           const i = (y * width + column) * 4;
           const brightness = .2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2];
-          keys[y] += colorKey(pixels[i], pixels[i + 1], pixels[i + 2], options.key);
-          // A protected pixel protects its row across the band. Never move it via a neighbor's map.
-          if (brightness < lo || brightness > hi || pixels[i + 3] === 0) eligible[y] = 0;
-          write(column, y, y);
+          if (brightness < lo || brightness > hi || pixels[i + 3] === 0) continue;
+          keys[y] += options.key === 'brightness' ? brightness : colorKey(pixels[i], pixels[i + 1], pixels[i + 2], options.key);
+          map[i + 2] = 255;
+          count++;
         }
-        keys[y] /= bandEnd - x;
+        if (count) {
+          if (count < bandEnd - x) shared = false;
+          keys[y] /= count;
+          order[rows++] = y;
+        }
       }
-      let y = 0;
-      // Offset the segment boundaries between groups of columns.
-      let first = true;
-      while (y < height) {
-        if (!eligible[y]) { y++; continue; }
-        const start = y;
-        const run = first ? Math.max(2, limit - ((Math.floor(x / Math.max(5, bandWidth)) * 37) % limit)) : limit;
-        first = false;
-        while (y < height && y - start < run && eligible[y]) y++;
-        const indices = Array.from({ length: y - start }, (_, i) => start + i);
-        indices.sort((a, b) => keys[a] - keys[b] || a - b);
-        indices.forEach((source, i) => {
-          for (let column = x; column < bandEnd; column++) write(column, start + i, source);
-        });
+      // Sort once per band, then distribute rows in that order into each
+      // column's runs. Identical masks need just one permutation for the band.
+      order.subarray(0, rows).sort(compare);
+      const step = shared ? bandEnd - x : 1;
+      const firstLength = Math.max(2, limit - ((Math.floor(x / Math.max(5, bandWidth)) * 37) % limit));
+      for (let column = x; column < bandEnd; column += step) {
+        let y = 0, length = firstLength;
+        while (y < height) {
+          if (!map[(y * width + column) * 4 + 2]) {
+            runStart[y++] = -1;
+            continue;
+          }
+          const start = y;
+          while (y < height && y - start < length && map[(y * width + column) * 4 + 2]) runStart[y++] = start;
+          length = limit;
+          if (y - start < 2) runStart[start] = -1;
+          else next[start] = start;
+        }
+        for (let i = 0; i < rows; i++) {
+          const source = order[i], start = runStart[source];
+          if (start >= 0) sources[next[start]++] = codes[source];
+        }
+        for (let y = 0; y < height; y++) {
+          // RG encodes the source row. Blue marks runs long enough to sort,
+          // even when the source pixels already happen to be in order.
+          const sortable = runStart[y] >= 0;
+          const code = sortable ? sources[y] : codes[y];
+          for (let c = column; c < column + step; c++) {
+            const at = (y * width + c) * 4;
+            map[at] = code >> 8; map[at + 1] = code & 255;
+            map[at + 2] = sortable ? 255 : 0; map[at + 3] = 255;
+          }
+        }
       }
     }
     return map;
