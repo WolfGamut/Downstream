@@ -64,6 +64,10 @@ button#showRange[aria-pressed=true] { background:#254e57; border-color:var(--tea
 .stage.dragging::after { content:'Drop image'; display:grid; place-items:center; position:absolute; inset:0; color:white; font-size:20px; background:#17161f99; border:2px dashed var(--purple); pointer-events:none }
 #status { position:absolute; bottom:12px; left:50%; transform:translateX(-50%); width:max-content; max-width:95%; background:#212227ea; border-radius:5px; padding:6px 12px; font-size:12px; pointer-events:none }
 #status:empty { display:none }
+#gravityOverlay { position:absolute; cursor:crosshair; touch-action:none; overflow:hidden }
+#gravityOverlay button { position:absolute; width:26px; height:26px; transform:translate(-50%,-50%); border:2px solid #fff; border-radius:50%; background:#c55f22; color:white; box-shadow:0 0 0 1px #222c,0 1px 5px #16161685; font:600 12px var(--mono); cursor:move }
+#gravityOverlay #pullHandleB { background:#32699d }
+.comparing #gravityOverlay { visibility:hidden }
 #focusOverlay { position:absolute; cursor:crosshair; touch-action:none; overflow:hidden }
 #paintLayer { width:100%; height:100%; opacity:.28; display:block; pointer-events:none }
 #brushCursor {
@@ -190,10 +194,17 @@ h2 .icon { width:17px; height:17px }
 #algorithms button[aria-pressed=true] { background:#503829; border-color:var(--orange); color:#ffcfac }
 #algorithms button:is(:hover,[aria-pressed=true]) canvas { opacity:1 }
 #sortBusy { color:var(--teal); margin-bottom:0 }
-#reconstructOptions :is(.select-field,.slider-field) { margin-top:10px }
+#gravityBehaviors { margin-top:10px }
+#gravityBehaviors button { padding:6px 2px; font-size:11px }
+#gravityBehaviors button.selected { background:#604529; color:#ffd7b0 }
+.gravity-points { display:flex; gap:6px; margin-top:8px }
+.gravity-points button { flex:1; padding:6px; font-size:11px }
+#placePull[aria-pressed=true] { color:#ffd7b0; border-color:var(--orange) }
+#gravityOptions select { width:145px }
+#gravityOptions :is(.select-field,.slider-field),#reconstructOptions :is(.select-field,.slider-field) { margin-top:10px }
 #reconstructOptions select { width:119px }
 #reseed,#renderPreview { width:100%; height:29px; margin-top:10px; font-size:12px }
-.slider-field:has(:is(#seedCount,#strandWidth,#cohesion,#colorSpread)) { --hue:var(--blue) }
+.slider-field:has(:is(#seedCount,#erosion,#viscosity,#strandWidth,#cohesion,#colorSpread)) { --hue:var(--blue) }
 .slider-field:has(:is(#growth,#binding,#colorBlending)) { --hue:var(--teal) }
 .presets button.selected { background:#5b4779; color:#f6edff }
 .slider-field { display:block; margin-top:14px; --hue:var(--purple) }

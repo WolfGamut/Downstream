@@ -2,7 +2,15 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.6.1
+## Current build · Dev 0.7.0
+
+Single photos start in place across the editor. Choose **Timing → Movement → Down** for the conveyor. Existing projects retain their movement settings.
+
+Open [Gravity.downstream](examples/Gravity.downstream) and use **Render preview**. Restore variations from **Project** to compare Settle, Erode, Flow, Attract, two attraction points, a moving point, a two-photo rebuild and Original. The four new behaviors use a forward-moving clock. During the rebuild, a staggered boundary restores portions of each path while the remaining pixels continue to move. Two images settle independently and exchange colors in bands. Original preserves the earlier sort and release.
+
+These are deterministic pixel sorts. Flow uses curved lanes shaped by the photo's brightness distribution. Attract orders pixels along radial paths, with each pixel assigned to the closer point when two points are active. Moving the point requires rebuilding those paths for each frame. Use the cache to review motion at speed.
+
+### Reconstruction
 
 Open [Color migration.downstream](<examples/Color migration.downstream>) in **Project → Open project**. Click **Render preview** to play the six-second loop. Use **Color → Original** to compare with the previous blend. The sample includes Migration, Original, Sharp exchange and Horizontal wash. [Reconstruction.downstream](examples/Reconstruction.downstream) retains the original colors. [Three methods.downstream](<examples/Three methods.downstream>) also includes Gravity and Crystallization.
 
@@ -25,7 +33,7 @@ Phase 2 is complete. The main timing controls from Phase 3, the incoming-edge ex
 ## The experience to protect
 
 - The photo fills the available space at its own aspect ratio. A recognizable part of the image should usually survive beside the streaks. The starting look uses the image's colors.
-- A single photo loops back to itself. A pair runs A → B → A. Classic, Gravity and Crystallization move the outgoing image down as the next one enters from above. Reconstruction moves paired pixels to their destination while sorting them into strands.
+- A single photo loops back to itself. A pair runs A → B → A. Classic and Crystallization bring the next image in from above. Gravity can collapse and rebuild in place or move both images down. Reconstruction moves paired pixels to their destination while sorting them into strands.
 - **Distortion** is the one-slider idea we chose as option C. At the low end a few short strands disturb a recognizable image. In the middle, features pull into long groups. At the high end almost the entire image can turn into streaks. Manual width, length, selection and timing choices stay under the artist's control.
 - Classic stays available as a reference. Every new method should respond to image content. Compare it against Classic with the same inputs, frame time, width and motion curve before promoting it.
 - Keep the interface gray with saturated orange, purple, blue and blue-green accents. Keep labels short. Show the image, transport, essential sort controls and timing first. Reveal specialist controls where they apply. Explain an empty selection and give a direct way to inspect it.
@@ -69,7 +77,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 | --- | --- |
 | Contour sorting · available | Follow contours steers vertical paths sideways by up to one pixel per row. Evaluate across-contour paths and fully horizontal turns separately. |
 | Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
-| Gravity · available | Let dark, light or saturated areas overtake other pixels. Cohesion groups neighboring colors into layers. |
+| Gravity · available | Settle, Erode, Flow and Attract apply gravity to layers, edges, curved streams and radial paths. Original preserves the earlier behavior. |
 | Crystallization · available | Grow faceted regions from image detail. Sort each region's colors into faces and growth rings. |
 | Reconstruction · available | Match pixels between photos and animate their paths. Adjust Stretch, Sort width, Cohesion, Locality and Direction. |
 | Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
@@ -89,9 +97,15 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 ### 6 · Performance and quality
 
 - [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
-- [x] Render a cached Reconstruction loop for continuous playback and scrubbing. Clear cached frames when the image, mask or settings change.
+- [x] Render a cached Gravity or Reconstruction loop for continuous playback and scrubbing. Clear cached frames when the image, mask or settings change.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.7
+
+- Checked the four new behaviors in all four directions where applicable. Tested unique pixel addresses, protected areas, zero distortion, exact clean endpoints, distinct collapse and rebuild frames, moving centers, independent timing and project migration.
+- Compared Original with seven pre-change frames. All matched exactly. Checked all eight variations at 960 × 640 and 24 fps against 57 decoded video frames. The comparison uses the built-in landscape samples.
+- Tested point placement, keyboard controls, undo and redo, playback caching, cancellation, switching between one and two photos, and the narrow layout. High-resolution moving-point performance on personal photos remains unmeasured.
 
 ## Verification for Dev 0.6.1
 

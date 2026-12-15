@@ -327,6 +327,8 @@
   }
   const METHOD_DEFAULTS = Object.freeze({
     algorithm:'classic', weight:'light', gravityDirection:'down', cohesion:.6,
+    gravityBehavior:'settle', gravityPair:'rebuild', erosion:.56, viscosity:.67,
+    attraction:'one', pullX:.5, pullY:.5, pullBX:.76, pullBY:.33,
     seedCount:46, growth:.75, crystalSeed:23,
     strandWidth:3, stretch:.42, binding:.72, proximity:.38, flowDirection:'down',
     colorMode:'migration', colorSpread:.92, colorBlending:.32
@@ -354,6 +356,230 @@
       allowed[j]=1;
     }
     return allowed;
+  }
+
+  // A monotonically increasing clock lets the rebuild keep moving forward.
+  // Custom timing holds the exact midpoint for the entire linger interval.
+  function gravityTime(t,o){
+    if(o.distortionTiming!=='custom')return cubicEase(t,o.curve);
+    const window=distortionWindow(o.peakAt,o.linger);
+    const amount=.5*distortionAt(t,window);
+    return t<=window.end?amount:1-amount;
+  }
+  const newGravity=o=>o.algorithm==='gravity'&&o.gravityBehavior!=='original';
+  const peakAmount=o=>o.algorithm==='gravity'&&o.gravityBehavior==='original'?1:.5;
+
+  // Each path is an ordered list of real pixels. Count into lanes, then
+  // scatter once, so converging streams and spokes never lose a pixel.
+  function gravityPaths(pixels,w,h,o,t,workspace){
+    const n=w*h,radial=o.gravityBehavior==='attract',flow=o.gravityBehavior==='flow';
+    const horizontal=['left','right'].includes(o.gravityDirection);
+    const reverse=['left','up'].includes(o.gravityDirection);
+    const span=horizontal?w:h,lanes=horizontal?h:w;
+    if(!radial&&!flow){
+      const ids=new Uint32Array(n),starts=new Uint32Array(lanes+1);
+      for(let x=0,j=0;x<lanes;x++){
+        starts[x]=j;
+        for(let k=0;k<span;k++){
+          const y=reverse?span-1-k:k;
+          ids[j++]=horizontal?x*w+y:y*w+x;
+        }
+      }
+      starts[lanes]=n;
+      return {ids,starts};
+    }
+    // A moving point changes the path membership on every frame. Reuse
+    // the full-size buffers for its lifetime, including during export.
+    const ids=workspace.ids??=new Uint32Array(n);
+    const key=workspace.key??=new Uint32Array(n);
+    function bucket(source,keys,dest,bins){
+      const offsets=new Uint32Array(bins+1);
+      for(let j=0;j<n;j++)offsets[keys[j]]++;
+      for(let k=1;k<=bins;k++)offsets[k]+=offsets[k-1];
+      for(let j=n-1;j>=0;j--){
+        const i=source?source[j]:j;
+        dest[--offsets[keys[i]]]=i;
+      }
+      return offsets;
+    }
+    if(radial){
+      const dual=o.attraction==='two',u=o.attraction==='travel'?t:0;
+      const bx=o.pullBX*(w-1),by=o.pullBY*(h-1);
+      const ax=(1-u)*o.pullX*(w-1)+u*bx,ay=(1-u)*o.pullY*(h-1)+u*by;
+      const radius=Math.ceil(Math.hypot(w,h)),spokes=Math.max(16,Math.round(radius*(1.7-1.1*o.cohesion)));
+      const depth=workspace.depth??=new Uint32Array(n);
+      const order=workspace.order??=new Uint32Array(n);
+      for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
+        let dx=x-ax,dy=y-ay,base=0;
+        if(dual&&(x-bx)**2+(y-by)**2<dx*dx+dy*dy){dx=x-bx;dy=y-by;base=spokes;}
+        const angle=Math.atan2(dy,dx)/(Math.PI*2)+.5;
+        key[i]=base+Math.floor(angle*spokes)%spokes;
+        depth[i]=Math.round(4*(radius-Math.sqrt(dx*dx+dy*dy)));
+      }
+      bucket(null,depth,order,4*radius+1);
+      return {ids,starts:bucket(order,key,ids,spokes*(dual?2:1))};
+    }
+    // Bend the lane boundaries together. The gradient of each scanline
+    // biases the current and the slowly varying shear joins nearby lanes.
+    const order=new Uint32Array(n),pad=Math.ceil(Math.min(span,lanes)*.115)+2;
+    const amp=(pad-2)*(.27+.73*o.viscosity);
+    const wave=Float32Array.from({length:lanes},(_,x)=>Math.sin(x*9/lanes));
+    let bias=0;
+    for(let k=0,j=0;k<span;k++){
+      const y=reverse?span-1-k:k,v=k/span;
+      let moment=0;
+      for(let x=0;x<lanes;x++){
+        const i=horizontal?x*w+y:y*w+x;
+        moment+=(x/lanes-.5)*brightness(pixels,i*4);
+      }
+      bias+=(moment/(lanes*255)-bias)*Math.min(1,22/span);
+      const drift=.36*Math.sin(9*v)+.17*Math.sin(24*v+.5)+clamp(4*bias,-.2,.2);
+      const bend=.26*Math.cos(13*v+1);
+      for(let x=0;x<lanes;x++){
+        const i=horizontal?x*w+y:y*w+x;
+        order[j++]=i;
+        key[i]=pad+x+Math.round(amp*(drift+bend*wave[x]));
+      }
+    }
+    return {ids,starts:bucket(order,key,ids,lanes+2*pad)};
+  }
+
+  function prepareCollapse(pixels,w,h,o){
+    const n=w*h,mask=selection(pixels,w,h,o),mass=new Uint8Array(n);
+    const erode=o.gravityBehavior==='erode',flow=o.gravityBehavior==='flow';
+    const radial=o.gravityBehavior==='attract',moving=radial&&o.attraction==='travel';
+    const edge=erode?new Float32Array(n):null;
+    const limit=255*(1-o.edgeStop)**2;
+    const scale=radial?Math.min(w,h):['left','right'].includes(o.gravityDirection)?w:h;
+    const band=Math.max(1,Math.round(scale*(erode ? .016 : flow ? .009 : .032)*o.cohesion));
+    const across=!radial&&['left','right'].includes(o.gravityDirection)?w:1;
+    for(let i=0;i<n;i++){
+      const j=i*4;
+      const m=o.weight==='saturation'?255*colorKey(pixels[j],pixels[j+1],pixels[j+2],'saturation'):brightness(pixels,j);
+      mass[i]=Math.round(o.weight==='dark'?255-m:m);
+      if(erode){
+        const x=i%w,y=Math.floor(i/w),dx=x>0&&x<w-1?4:0,dy=y>0&&y<h-1?w*4:0;
+        for(let c=j;c<j+3;c++)edge[i]=Math.max(edge[i],Math.abs(pixels[c+dx]-pixels[c-dx]),Math.abs(pixels[c+dy]-pixels[c-dy]));
+        edge[i]=clamp((edge[i]-5)/52);
+      }
+    }
+    // Store group size, acceleration and material release at the first
+    // path index of each group. A negative size marks a new interval.
+    const size=new Int32Array(n),speed=new Float32Array(n),release=new Float32Array(n);
+    let order=new Uint32Array(0);
+    const target=new Float32Array(n);
+    const compare=(a,b)=>target[a]-target[b]||a-b;
+    const workspace=moving?{}:null;
+    let ids,starts,lastPoint=-1;
+    function prepare(t){
+      ({ids,starts}=gravityPaths(pixels,w,h,o,t,workspace||{}));
+      lastPoint=t;
+      const reach=Math.max(1,scale*(.004+.09*o.erosion)),decay=Math.exp(-1/reach);
+      for(let lane=0;lane<starts.length-1;lane++){
+        const end=starts[lane+1],start=starts[lane];
+        if(end-start>order.length)order=new Uint32Array((end-start)*2);
+        const loose=seededNoise(493,Math.floor(lane/(1+Math.floor(o.cohesion*4))));
+        const wave=.5+.32*Math.sin(lane*32/starts.length)+.16*Math.sin(lane*81/starts.length);
+        const current=loose*(1-o.cohesion)+wave*o.cohesion;
+        const crack=seededNoise(632,Math.floor(lane/(1+Math.round(o.cohesion*5))));
+        let pos=start;
+        while(pos<end){
+          if(!mask[ids[pos]]){size[pos++]=0;continue;}
+          const first=pos++;
+          while(pos<end&&mask[ids[pos]]){
+            const i=ids[pos],previous=ids[pos-1];
+            // Streams can leave a side of the photo and re-enter it.
+            // The missing segment is a barrier, as are protected edges.
+            if(flow&&(Math.abs(i%w-previous%w)>3||Math.abs(Math.floor(i/w)-Math.floor(previous/w))>3))break;
+            if(limit<255&&boundary(pixels,i*4,previous*4,limit))break;
+            pos++;
+          }
+          if(erode){
+            let v=0;
+            for(let j=first;j<pos;j++)release[j]=v=Math.max(edge[ids[j]],v*decay);
+            v=0;
+            for(let j=pos-1;j>=first;j--)release[j]=Math.max(release[j],v=Math.max(edge[ids[j]],v*decay));
+          }
+          for(let j=first;j<pos;){
+            const top=j,origin=ids[j];
+            let sum=0;
+            do{
+              const i=ids[j],c=across===1?i%w:Math.floor(i/w);
+              const side=across===1?w:h;
+              const l=c&&mask[i-across]?mass[i-across]:mass[i];
+              const r=c+1<side&&mask[i+across]?mass[i+across]:mass[i];
+              sum+=mass[i]+(.07+.16*o.cohesion)*(l+r-2*mass[i]);
+              j++;
+            }while(j<pos&&j-top<band&&Math.abs(mass[ids[j]]-mass[origin])<16&&!boundary(pixels,ids[j]*4,ids[j-1]*4,24));
+            const m=sum/((j-top)*255);
+            size[top]=(top===first?-1:1)*(j-top);
+            const grain=seededNoise(824,origin);
+            if(erode){
+              const erosion=release[top];
+              speed[top]=(.16+.93*m)*erosion*(.12+1.46*crack*crack)*(.25+.75*o.erosion);
+              release[top]=(.63-.61*erosion)*(.85+.15*grain);
+            }else if(flow){
+              const drag=.16+.79*o.viscosity;
+              speed[top]=(.18+.87*current)*(m*m*(1-drag)+m*drag)*1.7;
+              release[top]=.22*(1-current);
+            }else{
+              speed[top]=m*m*(.8+.56*current)*(radial?2.3:1.15);
+              release[top]=.17*(1-current);
+            }
+          }
+        }
+      }
+    }
+    if(!moving)prepare(0);
+    return function rank(t,map=new Uint8Array(4*n),strength=o.strength??1){
+      if(moving&&lastPoint!==t)prepare(t);
+      const force=strength*strength;
+      const collapse=Math.min(1,2*t)**.72;
+      const rebuild=clamp((t-.5)*2);
+      for(let lane=0;lane<starts.length-1;lane++){
+        const end=starts[lane+1],start=starts[lane];
+        const delay=.38*seededNoise(137,Math.floor(lane/(1+Math.round(o.cohesion*3))))+
+          .13*(1+Math.sin(28*lane/starts.length));
+        // Packed bands stay in motion while a ragged front locks the
+        // original positions in path order, upstream to downstream.
+        const front=clamp((rebuild-delay*.62)/(1-delay*.62));
+        const width=Math.max(1,scale*(radial ? .12 : flow ? .27 : .19)*(.3+o.cohesion)*(.72+delay));
+        let j=start;
+        while(j<end){
+          if(!size[j]){address(map,ids[j],ids[j],w,false);j++;continue;}
+          const first=j;
+          let groups=0;
+          do{
+            order[groups++]=j;
+            j+=Math.abs(size[j]);
+          }while(j<end&&size[j]>0);
+          const length=j-first;
+          let dest=first;
+          if(groups>1&&t>0&&t<1&&force){
+            for(let k=0;k<groups;k++){
+              const a=order[k],mid=a-first+.5*Math.abs(size[a]);
+              const fall=clamp((collapse-release[a])/(1-release[a]));
+              const free=1-smooth(clamp((front*1.38-mid/length)/.38));
+              const amount=force*fall*fall*free;
+              const projected=mid+length*speed[a]*amount*(1+.38*rebuild);
+              // Sediment collects in layers. Order a layer by density as
+              // it settles, preserving the offset near either endpoint.
+              if(!erode){
+                const offset=projected/width+delay;
+                const settle=smooth(clamp(2*amount))*(flow ? .98 : .92);
+                target[a]=projected+settle*width*(speed[a]*.36-(offset-Math.floor(offset)));
+              }else target[a]=projected;
+            }
+            order.subarray(0,groups).sort(compare);
+          }
+          for(let k=0;k<groups;k++){
+            const a=order[k],stop=a+Math.abs(size[a]);
+            for(let b=a;b<stop;b++)address(map,ids[dest++],ids[b],w,length>1);
+          }
+        }
+      }
+      return map;
+    };
   }
 
   // Gravity. Stable ordering by projected position after acceleration
@@ -825,6 +1051,7 @@
     return times;
   }
   function animatedAmount(t,o){
+    if(newGravity(o))return gravityTime(t,o);
     if(o.algorithm==='reconstruct')return transportTime(t,o);
     const envelope=o.distortionTiming==='custom'?
       distortionAt(t,distortionWindow(o.peakAt,o.linger)):
@@ -834,13 +1061,14 @@
   }
   function prepareAnimatedSort(pixels,guide,w,h,settings,matchedPaths){
     const o={...METHOD_DEFAULTS,...settings};
-    return o.algorithm==='gravity'?prepareGravity(pixels,w,h,o):prepareReconstruction(pixels,guide,w,h,o,matchedPaths);
+    if(o.algorithm==='gravity')return newGravity(o)?prepareCollapse(pixels,w,h,o):prepareGravity(pixels,w,h,o);
+    return prepareReconstruction(pixels,guide,w,h,o,matchedPaths);
   }
   function buildMethod(pixels,w,h,settings,guide) {
     const o={...METHOD_DEFAULTS,...settings};
     if(o.algorithm==='reconstruct'||o.algorithm==='gravity'){
       const rank=prepareAnimatedSort(pixels,guide,w,h,o);
-      return {map:rank(o.algorithm==='gravity'?1:.5),paths:rank.paths||null};
+      return {map:rank(peakAmount(o)),paths:rank.paths||null};
     }
     if(o.algorithm!=='crystal')throw new Error('Unknown sort method.');
     const mask=selection(pixels,w,h,o),map=new Uint8Array(w*h*4);
@@ -1015,6 +1243,9 @@
     requireValue(s && METHODS.includes(s.algorithm) && (s.algorithm!=='reconstruct'||edit.two));
     requireValue(['dark','light','saturation'].includes(s.weight) &&
       ['down','up','left','right'].includes(s.gravityDirection) && between(s.cohesion) &&
+      ['original','settle','erode','flow','attract'].includes(s.gravityBehavior)&&
+      ['one','two','travel'].includes(s.attraction)&&['rebuild','down'].includes(s.gravityPair)&&
+      ['erosion','viscosity','pullX','pullY','pullBX','pullBY'].every(key=>between(s[key]))&&
       integer(s.seedCount,3,240) && integer(s.crystalSeed,1,999999) && between(s.growth) &&
       integer(s.strandWidth,1,64)&&between(s.stretch)&&between(s.binding)&&between(s.proximity)&&
       ['down','up','left','right'].includes(s.flowDirection)&&
@@ -1096,6 +1327,10 @@
             s.proximity=({0:.18,4:.5,10:.75,24:1})[s.locality];
             delete s.locality;delete s.resemblance;
           }
+          if(s.algorithm==='gravity'&&s.gravityBehavior===undefined){
+            s.gravityBehavior='original';
+            s.gravityPair='down';
+          }
           // Preserve the original highlight-first finish on existing edits.
           if(s.algorithm==='reconstruct'&&s.colorMode===undefined)s.colorMode='original';
           for(const [field,value] of Object.entries(METHOD_DEFAULTS)){
@@ -1115,7 +1350,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, gravityTime, peakAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

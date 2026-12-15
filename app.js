@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, transportTime, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
+  const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, peakAmount, transportTime, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
@@ -19,7 +19,7 @@
   const selectionDefaults = {...METHOD_DEFAULTS, lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
     progressive:false, sortSeed:42, edgeStop:0, edgeSource:'self', minSaturation:0, useColor:false, targetColor:'#df824a', tolerance:.18};
   const defaults = { ...presets.cascade, ...selectionDefaults,
-    movement:'down', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
+    movement:'still', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
   const settings = { ...structuredClone(defaults), glitchAmount:0,
     ...Object.fromEntries(GLITCH_FIELDS.map(field=>[field,0])), lookScale:1, focusX:.5,focusY:.5,focusSize:.35,scope:'all',maskSort:true,followPhoto:false,
     blockSize: 64, freezeLength: .18, glitchDensity: .65, glitchRhythm: 'flow', glitchSeed: 42, eventsOnly: false, events: [] };
@@ -35,7 +35,8 @@
     in vec2 uv;
     out vec4 color;
     uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB;
-    uniform bool curved;
+    uniform bool curved,gravityPair,gravityRadial,gravityDual,gravityTravel;
+    uniform vec4 pullPoints;
     uniform int method;
     uniform float growthDelay;
     uniform vec2 strandDirection;
@@ -120,9 +121,15 @@
     vec4 features(vec2 coord,bool arriving) {
       return arriving?texture(fieldB,coord):texture(fieldA,coord);
     }
+    float gravityPhase(float p){
+      if(!independent)return easedProgress(p);
+      if(p<peakWindow.x)return .5*smoothstep(0.0,peakWindow.x,p);
+      return .5+.5*smoothstep(peakWindow.y,1.0,p);
+    }
     // Follow both tiles, without band delays, to get an uninterrupted profile.
     vec3 conveyor(vec2 q,float p) {
       if(method==3)return mix(photo(q,false),photo(q,true),pairTime(progress));
+      if(gravityPair)return mix(photo(q,false),photo(q,true),gravityPhase(progress));
       return photo(vec2(q.x,fract(q.y-p)),q.y<p);
     }
     float region(vec2 coord,float p) {
@@ -195,6 +202,31 @@
       if(width==0.0)return step(center,clock);
       return smoothstep(max(0.0,center-width),min(1.0,center+width),clock);
     }
+    vec2 gravitySource(sampler2D addresses,vec2 q){
+      vec4 bytes=floor(texture(addresses,q)*255.0+.5);
+      return (mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
+    }
+    // The two images settle separately. A ragged front follows the fall
+    // paths and reveals the incoming sort before it finishes rebuilding.
+    vec3 rebuildGravity(vec2 q,float p){
+      vec2 a=gravitySource(mapA,q),b=gravitySource(mapB,q);
+      float t=gravityPhase(p);
+      float depth=.5+dot(q-.5,strandDirection);
+      float lane=dot(q*size,abs(strandDirection.yx));
+      if(gravityRadial){
+        vec2 center=pullPoints.xy;
+        if(gravityTravel)center=mix(center,pullPoints.zw,t);
+        vec2 delta=(q-center)*size;
+        vec2 other=(q-pullPoints.zw)*size;
+        if(gravityDual&&length(other)<length(delta))delta=other;
+        depth=1.0-clamp(length(delta)/(.62*length(size)),0.0,1.0);
+        lane=(atan(delta.y,delta.x+.00001)+3.142)*min(size.x,size.y)*.35;
+      }
+      float offset=strandPhase(floor(lane/3.0))-.5;
+      float weight=clamp(.19+.56*depth+.26*offset+.14*(dot(b-a,strandDirection)),.1,.9);
+      float k=smoothstep(weight-.095,weight+.095,t);
+      return mix(photo(a,false),photo(b,true),mix(t,k,strength));
+    }
     // A plain sort path is also the base under the spatial mask.
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
@@ -231,6 +263,7 @@
         float start=.12+.45*(1.0-dot(b,lumaWeights));
         return mix(a,b,smoothstep(start,start+.31,t));
       }
+      if(gravityPair)return rebuildGravity(coordinate,p);
       float localPhase=p;
       p = independent ? travelAt(p) : easedProgress(p);
       float envelope;
@@ -518,8 +551,8 @@
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
-  const flags=['classicEase','showRange','bypass','inPlace','independent','curved'];
-  const uniforms = Object.fromEntries([...samplers,'method','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const flags=['classicEase','showRange','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
+  const uniforms = Object.fromEntries([...samplers,'method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -599,13 +632,15 @@
     return useOtherEdges() ? state.frames[1-index].data.data : undefined;
   }
   const animatedSort=method=>method==='gravity'||method==='reconstruct';
-  const peakAmount=o=>o.algorithm==='gravity'?1:.5;
+  const gravity=()=>settings.algorithm==='gravity';
+  const rebuildPair=()=>state.two&&gravity()&&settings.gravityPair==='rebuild';
   function rebuildMaps(mapped=null) {
     state.maps.forEach(map=>{
       gl.deleteTexture(map.sort);
       if(map.path)gl.deleteTexture(map.path);
     });
-    state.maps=state.frames.map((frame,index)=>{
+    const frames=gravity()&&!state.two?state.frames.slice(0,1):state.frames;
+    state.maps=frames.map((frame,index)=>{
       const rank=animatedSort(settings.algorithm)?
         prepareAnimatedSort(frame.data.data,edgeGuide(index),canvas.width,canvas.height,settings,mapped?.[index].paths):null;
       const {map,paths}=mapped?.[index].map?mapped[index]:rank?{map:rank(peakAmount(settings)),paths:rank.paths}:
@@ -671,7 +706,7 @@
     if(!pendingMaps)return;
     cancelPreviewMaps();rebuildMaps();
   }
-  const inPlace=()=>!state.two&&settings.movement==='still';
+  const inPlace=()=>rebuildPair()||(!state.two&&settings.movement==='still');
   const independent=()=>settings.distortionTiming==='custom';
   const reconstructing=()=>settings.algorithm==='reconstruct';
   const stationary=()=>inPlace()||reconstructing();
@@ -699,16 +734,26 @@
     gl.uniform1i(uniforms.bypass,Number(preview&&!!state.comparing));
     gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&!!state.showRange));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
-    const ma=state.maps[frame.outgoing],mb=state.maps[frame.incoming];
+    // A single-photo Gravity edit prepares only A. It can remain on
+    // screen briefly while a two-photo method is loading its maps.
+    const ma=state.maps[frame.outgoing]||state.maps[0],mb=state.maps[frame.incoming]||state.maps[0];
     const classic=ma.algorithm==='classic';
     if(ma.rank&&ma.algorithm===settings.algorithm&&frame.progress>0&&!picking){
       const amount=animatedAmount(frame.progress,settings);
-      if(ma.amount!==amount)uploadRanks(ma,amount,ma.rank(amount,ma.buffer));
+      if(ma.amount!==amount)uploadRanks(ma,amount,ma.rank(amount,ma.buffer,settings.strength));
       if(ma.algorithm==='gravity'&&ma!==mb&&mb.amount!==amount){
-        uploadRanks(mb,amount,mb.rank(amount,mb.buffer));
+        uploadRanks(mb,amount,mb.rank(amount,mb.buffer,settings.strength));
       }
     }
     gl.uniform1i(uniforms.method,METHODS.indexOf(ma.algorithm));
+    gl.uniform1i(uniforms.gravityPair,Number(ma.algorithm==='gravity'&&rebuildPair()));
+    if(ma.algorithm==='gravity'&&rebuildPair()){
+      gl.uniform1i(uniforms.gravityRadial,Number(settings.gravityBehavior==='attract'));
+      gl.uniform1i(uniforms.gravityDual,Number(settings.attraction==='two'));
+      gl.uniform1i(uniforms.gravityTravel,Number(settings.attraction==='travel'));
+      gl.uniform4f(uniforms.pullPoints,settings.pullX,settings.pullY,settings.pullBX,settings.pullBY);
+      gl.uniform2f(uniforms.strandDirection,...strandDirections[settings.gravityDirection]);
+    }
     if(ma.algorithm==='reconstruct'){
       gl.uniform2f(uniforms.strandDirection,...strandDirections[settings.flowDirection]);
       gl.uniform1f(uniforms.strandWidth,settings.strandWidth);
@@ -787,7 +832,7 @@
     state.showRange=on;
     $('showRange').setAttribute('aria-pressed',String(on));
     $('showRange').textContent=on?'Hide eligible pixels':'Show eligible pixels';
-    if(on)editFocus(false);
+    if(on){placePoints(false);editFocus(false);}
     render();
   }
   $('showRange').onclick=()=>showRange(!state.showRange);
@@ -832,7 +877,8 @@
   $('cancelPreview').onclick=cancelPreview;
   cacheDialog.oncancel=event=>{event.preventDefault();cancelPreview();};
   cacheButton.onclick=async()=>{
-    if(buildingPreview||state.export||state.loading||!reconstructing())return;
+    if(buildingPreview||state.export||state.loading||!animatedSort(settings.algorithm))return;
+    placePoints(false);
     if(previewCache){clearPreviewCache();render();return;}
     const oldTime=state.time,wasPlaying=state.playing,peak=state.peak,range=state.showRange;
     playState(false);stopPicking();compare(false);editFocus(false);
@@ -840,7 +886,7 @@
     clearPeak();
     const job=buildingPreview={cancelled:false};
     const {duration,hold}=settings;
-    const steps=Math.ceil(duration*24),count=steps*2;
+    const steps=Math.ceil(duration*24),count=steps*(state.two?2:1);
     // Each hold and the exact end of a leg share the next leg's first
     // sample. Limit raw frame storage to 160 MiB even for long loops.
     const scale=Math.min(1,Math.sqrt(160*1024*1024/(4*count*canvas.width*canvas.height)));
@@ -860,7 +906,7 @@
         await pauseTask(0);
         if(job.cancelled||key!==JSON.stringify(settings))return;
         state.time=Math.floor(i/steps)*(duration+hold)+hold+(i%steps)*duration/steps;
-        drawFrame(timeline(state.time,duration,hold,true),settings);
+        drawFrame(timeline(state.time,duration,hold,state.two),settings);
         if(gl.isContextLost())throw new Error('Graphics context lost.');
         ctx.drawImage(canvas,0,0,w,h);
         frames.push(new Uint8Array(ctx.getImageData(0,0,w,h).data.buffer));
@@ -958,7 +1004,7 @@
     }
     state.two=two;state.time=0;
     updateSelectionFields();updateEnvelope();
-    if (!remapping&&wasGuided!==useOtherEdges())scheduleMaps();
+    if(!remapping&&(wasGuided!==useOtherEdges()||(gravity()&&two&&state.maps.length===1)))scheduleMaps();
     updateModeFields();
     updateSortNotice();
     updateSummary();scheduleThumbnails();render();
@@ -1032,14 +1078,14 @@
       stage.scrollLeft=(stage.scrollWidth-stage.clientWidth)/2;
       stage.scrollTop=(stage.scrollHeight-stage.clientHeight)/2;
     }
-    positionFocus();
+    positionFocus();positionPoints();
   }
   $('actualPixels').onclick=()=>{
     const actual=stage.classList.toggle('actual-pixels');
     $('actualPixels').setAttribute('aria-pressed',String(actual));
     $('actualPixels').title=actual?'Fit preview to window':'Show one preview pixel per screen pixel';
     if(actual)sizePixelView(true);
-    else {stage.scrollTo(0,0);positionFocus();}
+    else {stage.scrollTo(0,0);positionFocus();positionPoints();}
   };
   window.addEventListener('resize',()=>sizePixelView());
   stage.ondragover=event=>{event.preventDefault();stage.classList.add('dragging');};
@@ -1051,11 +1097,11 @@
     if(a)loadImage(a,0);
     if(b)loadImage(b,1);
   };
-  $('play').onclick=()=>{clearPeak();playState(!state.playing);};
+  $('play').onclick=()=>{placePoints(false);clearPeak();playState(!state.playing);};
   $('restart').onclick=()=>{clearPeak();state.time=0;state.last=performance.now();render();};
   $('toggleControls').onclick=()=>{
     const hidden=document.body.classList.toggle('preview-expanded');
-    if(hidden){editFocus(false);if(state.showRange)showRange(false);}
+    if(hidden){placePoints(false);editFocus(false);if(state.showRange)showRange(false);}
     $('toggleControls').title=hidden?'Show controls':'Hide controls';
     $('toggleControls').setAttribute('aria-label',$('toggleControls').title);
     $('toggleControls').setAttribute('aria-expanded',String(!hidden));
@@ -1071,9 +1117,10 @@
   const curveInputIds=['curveX1','curveY1','curveX2','curveY2'];
   const curvePoint=(x,y)=>[24+x*232,174-y*156];
   function updateEnvelope(){
-    $('movementField').hidden=state.two;
-    $('movement').value=settings.movement;
-    $('durationLabel').textContent=inPlace()?'Sort time':reconstructing()?'Transition time':'Travel time';
+    $('movementField').hidden=state.two&&!gravity();
+    $('movement').options[0].textContent=state.two&&gravity()?'Collapse & rebuild':'In place';
+    $('movement').value=state.two&&gravity()?(rebuildPair()?'still':'down'):settings.movement;
+    $('durationLabel').textContent=rebuildPair()||reconstructing()?'Transition time':inPlace()?'Sort time':'Travel time';
     $('curveLabel').textContent=reconstructing()?(independent()?'Arrival curve':'Transition curve'):'Motion curve';
     $('easing').setAttribute('aria-label',$('curveLabel').textContent+' preset');
     $('duration').setAttribute('aria-label',$('durationLabel').textContent+' in seconds');
@@ -1081,7 +1128,7 @@
     $('distortionTiming').value=settings.distortionTiming;
     $('distortionTiming').options[0].textContent=stationary()?'Use curve':'Follow motion';
     $('preRoll').closest('label').hidden=stationary();
-    $('compare').title=reconstructing()?'Hold for the transition without pixel movement':'Hold for motion without sorting or effects';
+    $('compare').title=reconstructing()||rebuildPair()?'Hold for the transition without pixel movement':'Hold for motion without sorting or effects';
     $('envelopeGraph').setAttribute('aria-label',reconstructing()?'Stretch over the transition':'Distortion over one streak’s duration');
     $('editCurve').hidden=$('easing').closest('label').hidden=inPlace()&&independent();
     $('followField').hidden=stationary()||!usesPaint();
@@ -1106,7 +1153,13 @@
     updateEnvelope();updateSelectionFields();inspectSort();scheduleThumbnails();render();
   }
   for(const field of ['movement','distortionTiming']){
-    $(field).onchange=()=>{settings[field]=$(field).value;changeEnvelope();};
+    $(field).onchange=()=>{
+      if(field==='movement'&&state.two&&gravity()){
+        settings.gravityPair=$('movement').value==='still'?'rebuild':'down';
+        commitSort();
+      }else settings[field]=$(field).value;
+      changeEnvelope();
+    };
   }
   for(const [field,title] of Object.entries({
     peakAt:'Choose the strongest moment in each streak.',
@@ -1200,7 +1253,7 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending'];
+  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending','erosion','viscosity'];
   const colorFields=['colorMode','colorSpread','colorBlending'];
   const pixelsField=id=>id==='width'||id==='gap'||id==='strandWidth';
   const wholeField=id=>pixelsField(id)||id==='seedCount';
@@ -1236,6 +1289,8 @@
     commitSort();refreshSort(true);
   };
   const sortTitles={
+    erosion:'How far the collapse spreads from edges into flat areas.',
+    viscosity:'Higher values bend the streams and pull neighboring colors together.',
     cohesion:'Keep longer groups of similar colors together as they fall. At 0% every pixel moves separately.',
     seedCount:'How many growth points to place across the photo.',
     growth:'Higher values keep the outer facets unchanged until the growth front arrives.',
@@ -1326,7 +1381,20 @@
     $('flowDirection').value=settings.flowDirection;
     $('colorMode').value=settings.colorMode;
     $('migrationOptions').hidden=settings.colorMode!=='migration';
-    $('gravityOptions').hidden=method!=='gravity';
+    $('gravityOptions').hidden=!gravity();
+    $('previewTools').hidden=!animatedSort(method);
+    const behavior=settings.gravityBehavior,attract=gravity()&&behavior==='attract';
+    for(const button of document.querySelectorAll('[data-behavior]')){
+      const active=button.dataset.behavior===behavior;
+      button.classList.toggle('selected',active);button.setAttribute('aria-pressed',String(active));
+    }
+    $('attractOptions').hidden=!attract;
+    $('attraction').value=settings.attraction;
+    $('gravityDirection').closest('label').hidden=attract;
+    $('erosion').closest('label').hidden=behavior!=='erode';
+    $('viscosity').closest('label').hidden=behavior!=='flow';
+    if(!attract||settings.strength===0)placePoints(false);
+    else positionPoints();
     $('crystalOptions').hidden=method!=='crystal';
     $('reconstructOptions').hidden=method!=='reconstruct';
     $('weight').value=settings.weight;
@@ -1340,6 +1408,7 @@
   function chooseMethod(method){
     if(settings.algorithm===method)return;
     if(state.showRange)showRange(false);
+    placePoints(false);
     settings.algorithm=method;
     if(method==='reconstruct'&&!state.two)setMode(true,true);
     commitSort();refreshSort(true);
@@ -1353,7 +1422,7 @@
   };
   function updateSelectionFields(){
     updateMethodUI();
-    for(const id of ['weight','gravityDirection','cohesion','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
+    for(const id of ['weight','gravityDirection','cohesion','erosion','viscosity','attraction','placePull','resetPull','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
     $('stagger').disabled=(settings.progressive||inPlace())&&!settings.strength;
     const noMotion=!settings.strength&&($('stagger').disabled||!settings.stagger);
     $('width').disabled=$('gap').disabled=noMotion;
@@ -1403,7 +1472,8 @@
       if(id==='length')settings.minLength=Math.min(settings.minLength,(Number($(id).value)-1)/100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&(colorFields.includes(id)||['stagger','contour','cohesion','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
+      if(state.showRange&&(colorFields.includes(id)||['stagger','contour','cohesion','erosion','viscosity','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
+      if(id==='strength'&&gravity())state.maps.forEach(m=>m.amount=null);
       refreshSort(id!=='stagger'&&id!=='growth'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)),false,id);
     });
     $(id).addEventListener('change',commitSort);
@@ -1443,7 +1513,7 @@
       const cancel=state.picking===index;
       stopPicking();
       if(cancel)return;
-      editFocus(false);state.picking=index;
+      placePoints(false);editFocus(false);state.picking=index;
       $(id).setAttribute('aria-pressed','true');
       canvas.classList.add('picking');render();
     };
@@ -1741,6 +1811,85 @@
     paintLine(stroke,point.lift?null:previous,point);stroke.points.push(point);
     uploadMask();render();
   }
+  const gravityOverlay=$('gravityOverlay'),points=[$('pullHandle'),$('pullHandleB')];
+  const pointKeys=[['pullX','pullY'],['pullBX','pullBY']];
+  function positionPoints(){
+    if(gravityOverlay.hidden||!gravityOverlay.offsetParent)return;
+    const box=focusBox(),parent=gravityOverlay.offsetParent.getBoundingClientRect();
+    Object.assign(gravityOverlay.style,{left:(box.left-parent.left)+'px',top:(box.top-parent.top)+'px',width:box.width+'px',height:box.height+'px'});
+    points[1].hidden=settings.attraction==='one';
+    for(const [i,[x,y]] of pointKeys.entries()){
+      points[i].style.left=settings[x]*100+'%';points[i].style.top=settings[y]*100+'%';
+    }
+  }
+  function placePoints(on){
+    if(on){
+      stopPicking();editFocus(false);
+      if(state.showRange)showRange(false);
+      inspectSort();playState(false);render();
+    }
+    gravityOverlay.hidden=!on;
+    $('placePull').textContent=on?'Done':'Place points';
+    $('placePull').setAttribute('aria-pressed',String(on));
+    positionPoints();
+  }
+  function setPoint(i,x,y){
+    const [a,b]=pointKeys[i];
+    settings[a]=clamp(x);settings[b]=clamp(y);
+    positionPoints();
+  }
+  let dragPoint=null;
+  function dragPull(event){
+    if(dragPoint===null||!gravityOverlay.hasPointerCapture(event.pointerId))return;
+    const box=focusBox();
+    setPoint(dragPoint,(event.clientX-box.left)/box.width,(event.clientY-box.top)/box.height);
+  }
+  gravityOverlay.onpointerdown=event=>{
+    if(!event.isPrimary||event.button!==0||state.export)return;
+    event.preventDefault();
+    const box=focusBox();
+    const distance=(x,y)=>Math.hypot(event.clientX-box.left-settings[x]*box.width,event.clientY-box.top-settings[y]*box.height);
+    dragPoint=points.indexOf(event.target);
+    if(dragPoint<0)dragPoint=settings.attraction!=='one'&&distance(...pointKeys[1])<distance(...pointKeys[0])?1:0;
+    gravityOverlay.setPointerCapture(event.pointerId);
+    dragPull(event);
+  };
+  gravityOverlay.onpointermove=dragPull;
+  gravityOverlay.onlostpointercapture=()=>{
+    if(dragPoint===null)return;
+    dragPoint=null;commitSort();refreshSort(true);
+  };
+  points.forEach((button,i)=>button.onkeydown=event=>{
+    const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
+    if(!dir)return;
+    event.preventDefault();event.stopPropagation();
+    const [x,y]=pointKeys[i],step=event.shiftKey ? .05 : .01;
+    setPoint(i,settings[x]+step*dir[0],settings[y]+step*dir[1]);
+    commitSort();refreshSort(true);
+  });
+  $('placePull').onclick=()=>placePoints(gravityOverlay.hidden);
+  $('resetPull').onclick=()=>{
+    for(const key of pointKeys.flat())settings[key]=defaults[key];
+    commitSort();refreshSort(true);
+  };
+  $('attraction').onchange=()=>{
+    settings.attraction=$('attraction').value;
+    if(settings.attraction!=='one'&&settings.pullBX===settings.pullX&&settings.pullBY===settings.pullY){
+      settings.pullBX=settings.pullX<.5 ? .75 : .25;
+    }
+    commitSort();refreshSort(true);placePoints(true);
+  };
+  for(const button of document.querySelectorAll('[data-behavior]')){
+    button.onclick=()=>{
+      const next=button.dataset.behavior;
+      if(settings.gravityBehavior===next)return;
+      if(state.showRange)showRange(false);
+      settings.gravityBehavior=next;
+      commitSort();refreshSort(true);
+      if(next==='attract'&&settings.strength)placePoints(true);
+    };
+  }
+  new ResizeObserver(positionPoints).observe(canvas);
   function focusBox(){
     const box=canvas.getBoundingClientRect();
     const fit=fittedRect(canvas.width,canvas.height,box.width,box.height);
@@ -1770,6 +1919,7 @@
     handle.classList.toggle('radial',radial);
   }
   function editFocus(on){
+    if(on)placePoints(false);
     if(on&&state.showRange)showRange(false);
     stroke=null;brushCursor.hidden=true;
     overlay.hidden=!on;$('setFocus').setAttribute('aria-pressed',String(on));
@@ -1955,6 +2105,7 @@
     if(state.picking!==null&&event.key!=='Escape'&&event.key!=='Tab')stopPicking();
     if(event.key==='Escape'){
       if(state.picking!==null)stopPicking();
+      else if(!gravityOverlay.hidden)placePoints(false);
       else if(!overlay.hidden)editFocus(false);
       else if(state.showRange)showRange(false);
       else if(state.peak)$('peak').click();
@@ -1980,6 +2131,7 @@
     return {current:captureEdit(),images:state.images.slice(),sources:state.sources.slice(),variations:variations.slice()};
   }
   function restoreSession({current,images,sources,variations:saved}){
+    placePoints(false);
     cancelPreviewMaps();stopPicking();clearPeak();playState(false);compare(false);
     if(state.showRange)showRange(false);
     editFocus(false);
@@ -2116,7 +2268,7 @@
   ['exportFormat','exportSize','exportFps','exportQuality'].forEach(id=>$(id).onchange=updateExportOptions);
   $('export').onclick=async()=>{
     if(state.loading||state.export)return;
-    stopPicking();compare(false);editFocus(false);
+    placePoints(false);stopPicking();compare(false);editFocus(false);
     resumeAfterDialog=state.playing;playState(false);encoderInfo=null;
     const check=++encoderCheck;
     $('exportProgress').hidden=true;$('exportStatus').textContent='Checking encoder…';

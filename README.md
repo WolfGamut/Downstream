@@ -1,4 +1,4 @@
-# Downstream Dev 0.6.1
+# Downstream Dev 0.7.0
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -17,9 +17,25 @@ Open [Three methods.downstream](<examples/Three methods.downstream>) in **Projec
 
 The four thumbnails use the same center crop and default method settings. Change images to refresh them. Selection and timing apply to all methods. Classic has its own streak, width, stagger, contour and ordering controls.
 
-- **Gravity** groups pixels with similar color along the chosen axis. Set **Heaviest** to highlights, shadows or saturated colors. **Distortion** changes how far groups can overtake each other. **Cohesion** controls how much similar material stays together. Set it to 0% to move individual pixels. **Protect edges** stops them at color boundaries. The gravity direction affects sorting inside the image. The conveyor still travels down.
+- **Gravity** lets highlights, shadows or saturated colors fall through the rest of the photo. Choose **Heaviest** to change which colors move most. Use **Distortion** to adjust their reach and **Cohesion** to keep neighboring colors together. **Protect edges** creates barriers at changes in color.
 - **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
 - **Reconstruction** pairs pixels across two images by color, brightness, nearby detail and position. Each pair moves toward its destination while its colors change. New edits use Migration to introduce the destination colors along the strands. Selecting one image returns to Classic.
+
+### Try Gravity
+
+Open [Gravity.downstream](examples/Gravity.downstream) in **Project → Open project**. It opens on Flow. Click **Render preview** for smooth playback. The Project menu includes all four behaviors, two additional point setups, a two-image transition and Original.
+
+| Behavior | What moves |
+| --- | --- |
+| Settle | Heavy colors collect in layers along the chosen direction. |
+| Erode | Details separate near edges first. Raise Erosion to reach deeper into flat areas. |
+| Flow | Colors drift between columns or rows along curved paths. Raise Viscosity for wider bends and less scattering. |
+| Attract | Colors sort toward one or two points. Move A → B animates a single point between the two handles. |
+| Original | The earlier sort and its symmetrical release. Existing Gravity edits open with this behavior. |
+
+**Attract** opens the point handles. Click the photo to move the nearest point or drag a handle. Release to recalculate. Arrow keys nudge a focused handle, and Shift makes larger moves. **Done** or Escape hides the handles. **Place points** brings them back. They stay out of exported frames.
+
+In the four new behaviors, the image breaks apart and reforms in sections as the remaining pixels keep falling. With one photo, **Timing → Movement → In place** keeps the frame fixed. With two photos, **Collapse & rebuild** introduces the second image through the falling bands. **Down** is available in either mode. The two settings are remembered separately.
 
 ### Try Reconstruction
 
@@ -95,7 +111,7 @@ Travel time and hold are per image. **Edit curve** opens the Bézier editor. Dra
 
 **Distortion timing → Independent** separates distortion from the movement curve. **Peak time** places the strongest moment within each streak's duration. **Linger** holds it at full strength for a fraction of that duration. The orange interval on the timeline represents a column with an average delay. **Delay movement** allows sorting to start before travel, with a blue marker on the graph. All three controls use percentages of the transition and leave the clean holds intact.
 
-For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images move down in Classic, Gravity and Crystallization. Reconstruction moves matched pixels in both axes. Switching back to one image restores the earlier movement choice.
+Single photos start **In place**. Choose **Movement → Down** for the conveyor. Two images move down in Classic and Crystallization. Gravity offers both movement styles, and Reconstruction moves matched pixels in both axes. Switching back to one image restores its movement choice.
 
 ## Experimental
 

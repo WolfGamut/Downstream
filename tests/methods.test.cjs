@@ -25,7 +25,7 @@ function sortLine(values,options,guide){
 }
 
 test('gravity swaps heavy pixels toward the selected pole and honors barriers',()=>{
-  const gravity={algorithm:'gravity',weight:'dark',gravityDirection:'right',cohesion:1};
+  const gravity={algorithm:'gravity',gravityBehavior:'original',weight:'dark',gravityDirection:'right',cohesion:1};
   const data=[0,255,0,255];
   assert.deepEqual(sortLine(data,gravity),[1,3,0,2]);
   assert.deepEqual(sortLine(data,{...gravity,gravityDirection:'left'}),[0,2,1,3]);
@@ -42,7 +42,7 @@ test('gravity swaps heavy pixels toward the selected pole and honors barriers',(
 test('gravity exchanges layers on each frame without duplicating pixels',()=>{
   const w=29,h=172;
   const a=photo(w,h,(x,y)=>y<70?250-y%4:10+x%3);
-  const o={algorithm:'gravity',strength:1,weight:'light',cohesion:1,curve:EASING_PRESETS.smooth};
+  const o={algorithm:'gravity',gravityBehavior:'original',strength:1,weight:'light',cohesion:1,curve:EASING_PRESETS.smooth};
   const rank=prepareAnimatedSort(a,null,w,h,o);
   const order=Array.from({length:w*h},(_,i)=>i);
   const start=rank(0),mid=rank(animatedAmount(.25,o)),peak=rank(1);
@@ -52,6 +52,94 @@ test('gravity exchanges layers on each frame without duplicating pixels',()=>{
   assert.notDeepEqual(mid,peak);
   assert.deepEqual(rank(animatedAmount(.75,o)),mid);
   assert.notDeepEqual(mid,prepareAnimatedSort(a,null,w,h,{...o,cohesion:0})(animatedAmount(.25,o)));
+});
+test('collapse and rebuild preserves the pixel set and closes without rewinding',()=>{
+  const w=93,h=137,n=w*h;
+  const a=photo(w,h,(x,y)=>x%27===0?null:[(x*3+y*11)%256,y<72?220:60,x+17,255]);
+  for(const gravityBehavior of ['settle','erode','flow','attract'])for(const gravityDirection of ['down','right','left','up']){
+    const o={algorithm:'gravity',gravityBehavior,gravityDirection,strength:.91,lower:.17,upper:.96,cohesion:.4};
+    const rank=prepareAnimatedSort(a,null,w,h,o);
+    const buffer=new Uint8Array(n*4),start=rank(0);
+    assert.deepEqual(start,rank(1));
+    assert.deepEqual(rank(.5,buffer,0),start);
+    const earlier=rank(.31),later=rank(.69);
+    assert.notDeepEqual(earlier,later);
+    assert.notDeepEqual(start,later);
+    const peak=rank(.5);
+    assert.deepEqual(peak,buildSort(a,w,h,o).map);
+    for(const t of [.69,.2,.99,.31,.5,1,0]){
+      assert.equal(rank(t,buffer),buffer);
+      const used=new Uint8Array(n);
+      for(let i=0;i<n;i++){
+        const j=source(buffer,i,w);
+        assert.equal(used[j]++,0);
+        if(t===0||t===1||!(start[4*i]&128))assert.equal(j,i);
+        if(!a[4*i+3])assert.equal(buffer[4*i]&128,0);
+      }
+      if(t===.5)assert.deepEqual(peak,buffer);
+    }
+  }
+});
+test('flow exchanges material across columns, settle stays in each column, and edges block falling layers',()=>{
+  const w=103,h=142;
+  const a=photo(w,h,(x,y)=>y<h/2?225:15);
+  const opts={algorithm:'gravity',gravityDirection:'down',weight:'light',strength:1};
+  const make=(gravityBehavior,more={})=>prepareAnimatedSort(a,null,w,h,{...opts,gravityBehavior,...more})(.5);
+  const settle=make('settle'),flow=make('flow'),protectedMap=make('settle',{edgeStop:.8});
+  let crossed=0,fallen=0;
+  for(let i=0;i<w*h;i++){
+    assert.equal(source(settle,i,w)%w,i%w);
+    if(source(flow,i,w)%w!==i%w)crossed++;
+    if(i>=w*h/2&&source(settle,i,w)<w*h/2)fallen++;
+    assert.equal(source(protectedMap,i,w)<w*h/2,i<w*h/2);
+  }
+  assert.ok(crossed>w*h*.05&&fallen>w*h*.1);
+  assert.notDeepEqual(flow,make('flow',{viscosity:0}));
+  assert.notDeepEqual(make('erode',{erosion:1}),make('erode',{erosion:0}));
+  assert.notDeepEqual(settle,make('settle',{cohesion:0}));
+});
+test('attraction uses both points, supports moving the center and is independent of hidden direction',()=>{
+  const w=87,h=111,a=photo(w,h,(x,y)=>(y*19+x)%256);
+  const opts={algorithm:'gravity',gravityBehavior:'attract',pullX:.1,pullY:.8,pullBX:.9,pullBY:.2};
+  const rank=changes=>prepareAnimatedSort(a,null,w,h,{...opts,...changes});
+  const one=rank({}),dual=rank({attraction:'two'}),travel=rank({attraction:'travel'});
+  const peak=travel(.5);
+  assert.deepEqual(peak,rank({pullX:.5,pullY:.5})(.5));
+  assert.notDeepEqual(one(.5),peak);assert.notDeepEqual(one(.5),dual(.5));
+  assert.deepEqual(one(.5),rank({gravityDirection:'left'})(.5));
+  travel(.29);travel(.86);assert.deepEqual(peak,travel(.5));
+  for(const t of [0,.25,.5,.85,1]){
+    const frame=travel(t);
+    assert.equal(new Set(Array.from({length:w*h},(_,i)=>source(frame,i,w))).size,w*h);
+  }
+});
+test('Gravity timing supports independent peak and linger and linked motion curves',()=>{
+  const o={algorithm:'gravity',gravityBehavior:'settle',curve:EASING_PRESETS.smooth,distortionTiming:'custom',peakAt:.4,linger:.25};
+  for(const distortionTiming of ['linked','custom']){
+    const s={...o,distortionTiming};let last=0;
+    for(let i=0;i<=100;i++){
+      const t=animatedAmount(i/100,s);
+      assert.ok(t>=last);last=t;
+      if(distortionTiming==='custom'&&i>=30&&i<=55)assert.ok(Math.abs(t-.5)<1e-6);
+    }
+    assert.equal(last,1);
+  }
+});
+test('Gravity sample round-trips, rejects bad point values, and old projects keep the original behavior',async()=>{
+  const example=name=>unpackProject(new Blob([fs.readFileSync(path.join(__dirname,'../examples/'+name+'.downstream'))]));
+  const old=await example('Three methods');
+  assert.equal(old.current.settings.gravityBehavior,'original');
+  assert.equal(old.current.settings.gravityPair,'down');
+  assert.equal(old.current.settings.movement,'still');
+  const {current,sources,variations}=await example('Gravity');
+  assert.equal(current.settings.movement,'still');
+  assert.equal(current.settings.gravityPair,'rebuild');
+  assert.deepEqual(new Set(variations.map(v=>v.settings.gravityBehavior)),new Set(['settle','erode','flow','attract','original']));
+  const reopened=await unpackProject(packProject(current,variations,sources));
+  assert.deepEqual(reopened.current,current);assert.deepEqual(reopened.variations,variations);
+  for(const bad of [{gravityBehavior:'bad'},{gravityPair:3},{attraction:'invalid'},{pullX:1.1},{pullBY:-.3},{erosion:9},{viscosity:'0'}]){
+    assert.throws(()=>packProject({...current,settings:{...current.settings,...bad}},variations,sources));
+  }
 });
 test('a bright disk physically crosses the middle without duplicating or losing pixels',()=>{
   const w=128,h=80;
