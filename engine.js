@@ -325,7 +325,325 @@
   function pathX(paths,index) {
     return ((paths[4*index]&127)<<8) | paths[4*index+1];
   }
+  const METHOD_DEFAULTS = Object.freeze({
+    algorithm:'classic', weight:'light', gravityDirection:'down', cohesion:.6,
+    seedCount:46, growth:.75, crystalSeed:23, resemblance:1, locality:0
+  });
+  const METHODS = ['classic','gravity','crystal','reconstruct'];
+  // Extra methods encode one source address per destination. RG and BA
+  // store 14-bit x and y. The top bit of R marks eligible pixels.
+  function address(map,index,source,w,active=true) {
+    const x=source%w, y=Math.floor(source/w), i=index*4;
+    map[i]=(x>>8)|(active?128:0);map[i+1]=x&255;
+    map[i+2]=y>>8;map[i+3]=y&255;
+  }
+  function brightness(data,i) {
+    return data[i]*.2126+data[i+1]*.7152+data[i+2]*.0722;
+  }
+  function selection(pixels,w,h,o) {
+    const allowed=new Uint8Array(w*h), target=parseInt(o.targetColor?.slice(1),16);
+    const r=target>>16,g=(target>>8)&255,b=target&255;
+    const radius=3*(255*(o.tolerance??1))**2, lo=(o.lower??0)*255,hi=(o.upper??1)*255;
+    for(let j=0;j<allowed.length;j++){
+      const i=j*4, v=brightness(pixels,i);
+      if(!pixels[i+3]||v<lo||v>hi)continue;
+      if(o.minSaturation&&colorKey(pixels[i],pixels[i+1],pixels[i+2],'saturation')<o.minSaturation)continue;
+      if(o.useColor&&(pixels[i]-r)**2+(pixels[i+1]-g)**2+(pixels[i+2]-b)**2>radius)continue;
+      allowed[j]=1;
+    }
+    return allowed;
+  }
+
+  // Gravity. Stable ordering by projected position after acceleration
+  // lets heavy pixels overtake light pixels without leaving empty rows.
+  // Compute on connected intervals so a protected pixel acts as a floor.
+  function prepareGravity(pixels,w,h,o) {
+    const horizontal=['left','right'].includes(o.gravityDirection);
+    const sign=['left','up'].includes(o.gravityDirection)?-1:1;
+    const step=horizontal?1:w, span=horizontal?w:h, count=horizontal?h:w;
+    const mask=selection(pixels,w,h,o);
+    // Retain the layer boundaries and acceleration. A frame only has to
+    // project the layers and pack them back into each unprotected interval.
+    const sizes=new Uint16Array(w*h), acceleration=new Float32Array(w*h);
+    const threshold=255*(1-(o.edgeStop||0))**2;
+    const masses=new Uint8Array(w*h);
+    for(let i=0;i<masses.length;i++){
+      const j=i*4;
+      const v=o.weight==='saturation'?255*colorKey(pixels[j],pixels[j+1],pixels[j+2],'saturation'):brightness(pixels,j);
+      masses[i]=Math.round(o.weight==='dark'?255-v:v);
+    }
+    const reach=span*1.35;
+    const band=Math.max(1,Math.round(span*.04*o.cohesion));
+    const near=Math.max(1,Math.round(count/300)),far=Math.max(2,Math.round(count/90));
+    for(let lane=0;lane<count;lane++){
+      const origin=horizontal?lane*w:lane, cross=horizontal?w:1;
+      let pos=0;
+      while(pos<span){
+        const k=origin+pos*step;
+        if(!mask[k]){pos++;continue;}
+        const start=pos;
+        // Cohesive layers break at material boundaries. Projecting a layer
+        // as one body avoids turning fine photographic grain into static.
+        while(pos<span){
+          const first=origin+pos*step;
+          if(!mask[first]||(pos>start&&threshold<255&&boundary(pixels,first*4,(first-step)*4,threshold)))break;
+          const top=pos;
+          if(pos===start)mask[first]=2;
+          let mass=0;
+          while(pos<span&&pos-top<band){
+            const j=origin+pos*step;
+            if(!mask[j]||(pos>top&&(Math.abs(masses[j]-masses[first])>14||
+              boundary(pixels,j*4,(j-step)*4,Math.min(22,threshold)))))break;
+            const l=lane>=near&&mask[j-cross*near]?masses[j-cross*near]:masses[j];
+            const r=lane+near<count&&mask[j+cross*near]?masses[j+cross*near]:masses[j];
+            const a=lane>=far&&mask[j-cross*far]?masses[j-cross*far]:masses[j];
+            const b=lane+far<count&&mask[j+cross*far]?masses[j+cross*far]:masses[j];
+            mass+=.54*masses[j]+.16*(l+r)+.07*(a+b);
+            pos++;
+          }
+          sizes[first]=pos-top;
+          mass/=255*sizes[first];
+          acceleration[first]=sign*reach*mass*mass;
+        }
+      }
+    }
+    const order=new Uint32Array(span), target=new Float64Array(span);
+    const compare=(a,b)=>target[a]-target[b]||a-b;
+    return function rank(amount,map=new Uint8Array(w*h*4)){
+      for(let lane=0;lane<count;lane++){
+        const origin=horizontal?lane*w:lane;
+        let pos=0;
+        while(pos<span){
+          const k=origin+pos*step;
+          if(!mask[k]){address(map,k,k,w,false);pos++;continue;}
+          const start=pos;
+          let groups=0;
+          do{
+            const j=origin+pos*step;
+            order[groups++]=pos;
+            target[pos]=pos+.5*sizes[j]+amount*acceleration[j];
+            pos+=sizes[j];
+          }while(pos<span&&mask[origin+pos*step]===1);
+          if(groups>1)order.subarray(0,groups).sort(compare);
+          let dest=start;
+          for(let g=0;g<groups;g++){
+            const first=origin+order[g]*step;
+            for(let j=0;j<sizes[first];j++)address(map,origin+dest++*step,first+j*step,w,pos-start>1);
+          }
+        }
+      }
+      return map;
+    };
+  }
+
+  // Stable counting sort preserves fine structure in ties. The same
+  // workspace is reused across the crystal cells.
+  function rankWorkspace(capacity,bins=4096) {
+    const count=new Uint32Array(bins), a=new Uint32Array(capacity), b=new Uint32Array(capacity);
+    function order(n,indices,key,out){
+      count.fill(0);
+      for(let i=0;i<n;i++)count[key(indices[i])]++;
+      let offset=0;
+      for(let k=0;k<bins;k++){
+        const size=count[k];count[k]=offset;offset+=size;
+      }
+      for(let i=0;i<n;i++){
+        const p=indices[i];out[count[key(p)]++]=p;
+      }
+    }
+    return (map,w,indices,n,key,goal)=>{
+      if(n<2)return;
+      order(n,indices,key,a);order(n,indices,goal,b);
+      for(let j=0;j<n;j++)address(map,b[j],a[j],w);
+    };
+  }
+  function toneKey(data,i) {
+    return Math.round(brightness(data,4*i)*16);
+  }
+  // A changing target ordering draws B using the exact pixels of A. Cache
+  // the source order once per leg. Every intermediate frame comes directly
+  // from its time on the curve, independent of which frame came before it.
+  function reconstructionAmount(t,o) {
+    const limit=o.distortionTiming==='custom'?distortionWindow(o.peakAt,o.linger).start:0;
+    const phase=limit?t/limit:2*cubicEase(t,o.curve);
+    return o.resemblance*smooth(clamp(phase));
+  }
+  function prepareReconstruction(pixels,guide,w,h,o) {
+    if(!guide||guide.length!==pixels.length)throw new Error('Reconstruction needs a second image.');
+    const mask=selection(pixels,w,h,o);
+    const divisions=o.locality||1;
+    const columns=Math.min(w,Math.max(1,Math.round(divisions*w/Math.max(w,h))));
+    const rows=Math.min(h,Math.max(1,Math.round(divisions*h/Math.max(w,h))));
+    const from=new Uint16Array(w*h), to=new Uint16Array(w*h);
+    const sources=new Uint32Array(w*h);
+    const count=new Uint32Array(4096);
+    const ranges=[];
+    let offset=0;
+    function offsets(){
+      let cursor=offset;
+      for(let k=0;k<count.length;k++){
+        const size=count[k];count[k]=cursor;cursor+=size;
+      }
+      return cursor;
+    }
+    for(let cy=0;cy<rows;cy++)for(let cx=0;cx<columns;cx++){
+      const x0=Math.floor(w*cx/columns),x1=Math.floor(w*(cx+1)/columns);
+      const y0=Math.floor(h*cy/rows),y1=Math.floor(h*(cy+1)/rows);
+      count.fill(0);
+      for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
+        if(mask[i]&&guide[i*4+3]){
+          from[i]=toneKey(pixels,i);
+          to[i]=toneKey(guide,i);
+          count[from[i]]++;
+        }else from[i]=65535;
+      }
+      const end=offsets();
+      for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
+        if(from[i]!==65535)sources[count[from[i]]++]=i;
+      }
+      ranges.push({x0,x1,y0,y1,start:offset,active:end-offset>1});
+      offset=end;
+    }
+    return function rank(amount,map=new Uint8Array(w*h*4)){
+      for(const {x0,x1,y0,y1,start,active} of ranges){
+        count.fill(0);
+        for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
+          if(from[i]!==65535)count[Math.round(from[i]+amount*(to[i]-from[i]))]++;
+        }
+        offset=start;offsets();
+        for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
+          if(!active||from[i]===65535){address(map,i,i,w,false);continue;}
+          const key=Math.round(from[i]+amount*(to[i]-from[i]));
+          address(map,i,sources[count[key]++],w);
+        }
+      }
+      return map;
+    };
+  }
+
+  // Choose a high-contrast nucleation site from several candidates in
+  // each stratum. Faceted distance gives the time at which a growing
+  // crystal first reaches a pixel. The earliest arrival owns it.
+  function crystalMap(pixels,w,h,o,mask,map) {
+    const count=Math.min(w*h,o.seedCount);
+    const rows=clamp(Math.round(Math.sqrt(count*h/w)),1,Math.min(count,h));
+    const spacing=Math.sqrt(w*h/count), seed=o.crystalSeed;
+    const sites=[], byRow=[];
+    const radius=Math.max(1,Math.round(spacing*.04));
+    for(let row=0;row<rows;row++){
+      const n=Math.floor((row+1)*count/rows)-Math.floor(row*count/rows);
+      const strip=[];
+      for(let col=0;col<n;col++){
+        const index=sites.length;
+        const noise=k=>seededNoise(seed,index*64+k);
+        let best=-Infinity,sx=0,sy=0;
+        for(let trial=0;trial<16;trial++){
+          const x=Math.floor((col+.08+.84*noise(trial*2))*w/n);
+          const y=Math.floor((row+.08+.84*noise(trial*2+1))*h/rows);
+          const i=y*w+x;
+          const dx=brightness(pixels,4*(i+Math.min(radius,w-1-x)))-brightness(pixels,4*(i-Math.min(radius,x)));
+          const dy=brightness(pixels,4*(i+Math.min(radius,h-1-y)*w))-brightness(pixels,4*(i-Math.min(radius,y)*w));
+          const score=dx*dx+dy*dy+noise(32+trial)*56+(mask[i]?140000:0);
+          if(score>best){best=score;sx=x;sy=y;}
+        }
+        const angle=noise(48)*Math.PI, stretch=.62+noise(49)*.52;
+        strip.push(index);
+        sites.push({x:sx,y:sy,c:Math.cos(angle),s:Math.sin(angle),stretch,
+          start:noise(50)*.14,size:0,extent:0});
+      }
+      byRow.push(strip);
+    }
+    const labels=new Uint16Array(w*h), when=new Uint16Array(w*h);
+    const scale=16384/spacing;
+    const candidates=[];
+    for(let y=0;y<h;y++){
+      const row=Math.floor(y*rows/h);
+      let last=-1;
+      for(let x=0;x<w;x++){
+        const i=y*w+x;
+        address(map,i,i,w,false);
+        if(!mask[i])continue;
+        const cell=Math.floor(x*count/(w*rows));
+        if(cell!==last){
+          candidates.length=0;last=cell;
+          // Include adjacent strips, with extra columns for the partial row.
+          for(let j=Math.max(0,row-2);j<=Math.min(rows-1,row+2);j++){
+            const strip=byRow[j],mid=Math.floor(x*strip.length/w);
+            for(let k=Math.max(0,mid-3);k<=Math.min(strip.length-1,mid+3);k++)candidates.push(strip[k]);
+          }
+        }
+        let nearest=0,t=Infinity;
+        for(let k=0;k<candidates.length;k++){
+          const id=candidates[k],p=sites[id],dx=x-p.x,dy=y-p.y;
+          const u=Math.abs(dx*p.c+dy*p.s)*p.stretch;
+          const v=Math.abs(dy*p.c-dx*p.s)/p.stretch;
+          const time=Math.max(u,.5*u+.8660254*v);
+          if(time<t){nearest=id;t=time;}
+        }
+        const site=sites[nearest];
+        labels[i]=nearest;when[i]=Math.min(65535,Math.round(scale*t));
+        site.extent=Math.max(site.extent,when[i]);
+        site.size++;
+      }
+    }
+    let total=0,largest=0;
+    for(const site of sites){
+      site.offset=total;total+=site.size;
+      largest=Math.max(largest,site.size);
+    }
+    const indices=new Uint32Array(total);
+    for(let i=0;i<labels.length;i++)if(mask[i])indices[sites[labels[i]].offset++]=i;
+    const assign=rankWorkspace(largest);
+    const key=i=>toneKey(pixels,i);
+    const times=new Uint8Array(w*h*4);
+    for(const site of sites){
+      if(site.size<2||site.extent===0)continue;
+      const group=indices.subarray(site.offset-site.size,site.offset);
+      // Rank a faceted surface, including its growth rings, using only
+      // colors that belong to this crystal. Lighting changes the order.
+      for(let j=0;j<group.length;j++){
+        const i=group[j], t=when[i]/site.extent;
+        const x=i%w-site.x,y=Math.floor(i/w)-site.y;
+        const u=(x*site.c+y*site.s)*site.stretch,v=(y*site.c-x*site.s)/site.stretch;
+        const axial=Math.abs(u)>.5*Math.abs(u)+.8660254*Math.abs(v);
+        const nx=(axial?1:.5)*Math.sign(u),ny=axial?0:.8660254*Math.sign(v);
+        const light=nx*(-site.c-.65*site.s)+ny*(site.s-.65*site.c);
+        const phase=t*(6+site.start*26)+.23*light;
+        const rings=phase-Math.floor(phase);
+        const score=.77-.58*t+.24*light*(.35+.65*t)+.13*rings;
+        const rank=Math.round(4095*clamp((score+.2)/1.4));
+        times[4*i+2]=rank>>8;times[4*i+3]=rank&255;
+        const arrival=Math.round(65535*(site.start+(1-site.start)*t));
+        times[4*i]=arrival>>8;times[4*i+1]=arrival&255;
+      }
+      assign(map,w,group,site.size,key,i=>times[i*4+2]*256+times[i*4+3]);
+    }
+    return times;
+  }
+  function animatedAmount(t,o){
+    if(o.algorithm==='reconstruct')return reconstructionAmount(t,o);
+    const envelope=o.distortionTiming==='custom'?
+      distortionAt(t,distortionWindow(o.peakAt,o.linger)):
+      Math.sin(Math.PI*cubicEase(t,o.curve));
+    const amount=clamp(envelope*o.strength);
+    return amount*amount;
+  }
+  function prepareAnimatedSort(pixels,guide,w,h,settings){
+    const o={...METHOD_DEFAULTS,...settings};
+    return o.algorithm==='gravity'?prepareGravity(pixels,w,h,o):prepareReconstruction(pixels,guide,w,h,o);
+  }
+  function buildMethod(pixels,w,h,settings,guide) {
+    const o={...METHOD_DEFAULTS,...settings};
+    if(o.algorithm==='reconstruct'||o.algorithm==='gravity'){
+      const rank=prepareAnimatedSort(pixels,guide,w,h,o);
+      return {map:rank(o.algorithm==='gravity'?1:o.resemblance),paths:null};
+    }
+    if(o.algorithm!=='crystal')throw new Error('Unknown sort method.');
+    const mask=selection(pixels,w,h,o),map=new Uint8Array(w*h*4);
+    return {map,paths:crystalMap(pixels,w,h,o,mask,map)};
+  }
   function buildSort(pixels,width,height,options,guide) {
+    if(options.algorithm && options.algorithm!=='classic')return buildMethod(pixels,width,height,options,guide);
     const paths=options.contour>0 ? buildPaths(pixels,width,height,options.contour) : null;
     const map=buildMap(pixels,width,height,options,guide,paths);
     return {map,paths};
@@ -490,6 +808,11 @@
   function validateEdit(edit) {
     requireValue(edit && typeof edit.two === 'boolean' && between(edit.position) && shortText(edit.preset,40));
     const s=edit.settings;
+    requireValue(s && METHODS.includes(s.algorithm) && (s.algorithm!=='reconstruct'||edit.two));
+    requireValue(['dark','light','saturation'].includes(s.weight) &&
+      ['down','up','left','right'].includes(s.gravityDirection) && between(s.cohesion) &&
+      integer(s.seedCount,3,240) && integer(s.crystalSeed,1,999999) && between(s.growth) &&
+      between(s.resemblance) && [0,4,10,24].includes(s.locality));
     requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
       .every(key=>typeof s[key] === 'boolean'));
     requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
@@ -560,6 +883,9 @@
     if(list(meta?.variations,MAX_VARIATIONS)){
       for(const edit of [meta.current,...meta.variations]){
         if(edit?.settings && typeof edit.settings==='object'){
+          for(const [field,value] of Object.entries(METHOD_DEFAULTS)){
+            if(edit.settings[field]===undefined)edit.settings[field]=value;
+          }
           if(edit.settings.contour===undefined)edit.settings.contour=0;
           if(edit.settings.minLength===undefined)edit.settings.minLength=0;
         }
@@ -574,7 +900,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, reconstructionAmount, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

@@ -71,6 +71,12 @@
             <button id="resetSort" title="Restore Classic and reset brightness range">Reset</button>
           </div>
         </div>
+        <div id="algorithms" role="group" aria-label="Algorithm">
+          <button data-method="classic" title="Sort along straight or curved paths" aria-pressed="true"><canvas width="216" height="82"></canvas>Classic</button>
+          <button data-method="gravity" title="Let heavy colors settle through lighter ones" aria-pressed="false"><canvas width="216" height="82"></canvas>Gravity</button>
+          <button data-method="crystal" title="Grow crystals from detail in the image" aria-pressed="false"><canvas width="216" height="82"></canvas>Crystallization</button>
+          <button data-method="reconstruct" title="Draw the next image with the current photo's colors. Uses two images." aria-pressed="false"><canvas width="216" height="82"></canvas>Reconstruction</button>
+        </div>
         <div class="presets segmented" role="group" aria-label="Sorting presets">
           <button data-preset="soft">Soft</button><button data-preset="cascade" class="selected">Classic</button><button data-preset="shred">Strong</button>
         </div>
@@ -82,6 +88,22 @@
         <label class="slider-field"><span>Sort width <output id="widthValue">1 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="1"></label>
         <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
         <label class="slider-field"><span>Follow contours <output id="contourValue"></output></span><input id="contour" aria-label="Follow contours" type="range" min="0" max="100" value="0"></label>
+        <div id="gravityOptions" hidden>
+          <label class="select-field">Heaviest<select id="weight"><option value="dark">Shadows</option><option value="light">Highlights</option><option value="saturation">Saturated colors</option></select></label>
+          <label class="select-field">Gravity<select id="gravityDirection"><option value="down">Down</option><option value="up">Up</option><option value="left">Left</option><option value="right">Right</option></select></label>
+          <label class="slider-field"><span>Cohesion <output id="cohesionValue"></output></span><input id="cohesion" aria-label="Cohesion" type="range" min="0" max="100" value="60"></label>
+        </div>
+        <div id="crystalOptions" hidden>
+          <label class="slider-field"><span>Seeds <output id="seedCountValue"></output></span><input id="seedCount" aria-label="Seeds" type="range" min="3" max="240" value="46"></label>
+          <label class="slider-field"><span>Growth delay <output id="growthValue"></output></span><input id="growth" aria-label="Growth delay" type="range" min="0" max="100" value="75"></label>
+          <button id="reseed" class="button quiet" title="Place a new set of seeds">New seeds</button>
+        </div>
+        <div id="reconstructOptions" hidden>
+          <label class="slider-field"><span>Resemblance <output id="resemblanceValue"></output></span><input id="resemblance" aria-label="Resemblance" type="range" min="0" max="100" value="100"></label>
+          <label class="select-field" title="Match brightness across the whole image or within smaller areas">Match within<select id="locality"><option value="0">Whole image</option><option value="4">Large tiles</option><option value="10">Medium tiles</option><option value="24">Small tiles</option></select></label>
+          <p class="help" id="reconstructHint">A’s colors form B, then B enters from above.</p>
+        </div>
+        <p id="sortBusy" class="help" role="status" hidden>Preparing sort…</p>
         <p class="help notice" id="sortNotice" role="status" hidden></p>
         <details class="advanced" id="selection">
           <summary>Selection <span id="rangeHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>

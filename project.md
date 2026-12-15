@@ -2,7 +2,13 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.4
+## Current build · Dev 0.5
+
+Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Switch variations to see Gravity, Crystallization and Reconstruction. The thumbnails use crops from your images. Each method exposes its own controls. The sample Gravity and Crystallization loops run in place. Reconstruction uses two images and waits for the outgoing colors to form the next image before the conveyor moves.
+
+Gravity and Reconstruction recalculate the pixel order as the animation develops. Crystallization precomputes facets and growth times. The preview uses a maximum long edge of 960 px. Export computes every requested frame at output size, even if the preview cannot play at full speed.
+
+### Earlier methods
 
 **Follow contours** bends downward sorting paths along local brightness changes. Open [Contours.downstream](examples/Contours.downstream) in **Project → Open project**. Compare the straight, edge-protected and curved variations at the same frame. A fourth variation shows Streak range, and the fifth is a downward two-image loop.
 
@@ -59,7 +65,9 @@ Checked items are working features. Open items include prototypes to evaluate, n
 | --- | --- |
 | Contour sorting · available | Follow contours steers vertical paths sideways by up to one pixel per row. Evaluate across-contour paths and fully horizontal turns separately. |
 | Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
-| Gravity | Let light or dark areas lead the fall and influence nearby pixels. Test both directions of brightness priority. |
+| Gravity · available | Let dark, light or saturated areas overtake other pixels. Cohesion groups neighboring colors into layers. |
+| Crystallization · available | Grow faceted regions from image detail. Sort each region's colors into faces and growth rings. |
+| Reconstruction · available | Match the changing brightness ranks of the next image with pixels from the outgoing photo. Match globally or within tiles. |
 | Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
 | Image-guided transitions · available | **Selection → Protect edges → Detect edges in → Other image** splits A's streaks at B's outlines and swaps guides on the return trip. Try a forest breaking into the shape of a skyline. |
 | Clumping and liquefaction | Let neighboring columns gather, split and merge in response to the photo. |
@@ -79,6 +87,12 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 - [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.5
+
+- Compared the two previous Classic reference frames at 1 px and 9 px. Both matched byte for byte. Reopened the 0.3 and 0.4 example formats and checked that the new example's saved variations reproduce their preview frames.
+- Verified that all three completed sorts use each source address exactly once, including protected pixels. Checked intermediate Gravity and Reconstruction frames for color preservation and repeatable scrubbing.
+- Rendered 24 fps MP4s of all three variations at 960 × 640. Compared decoded frames to the preview with the selection guide excluded. Also exported a one-second, 6000 × 4000 Reconstruction loop and verified the encoded dimensions. These checks use generated samples and test images. Visual evaluation with personal photos remains open.
 
 ## Verification for Dev 0.4
 

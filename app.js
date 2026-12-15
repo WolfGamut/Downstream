@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
+  const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
@@ -16,7 +16,7 @@
     cascade: {strength:.85, length:.3, width:1, stagger:.25},
     shred: {strength:1, length:.7, width:1, stagger:.55}
   };
-  const selectionDefaults = {lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
+  const selectionDefaults = {...METHOD_DEFAULTS, lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
     progressive:false, sortSeed:42, edgeStop:0, edgeSource:'self', minSaturation:0, useColor:false, targetColor:'#df824a', tolerance:.18};
   const defaults = { ...presets.cascade, ...selectionDefaults,
     movement:'down', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
@@ -36,6 +36,8 @@
     out vec4 color;
     uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB;
     uniform bool curved;
+    uniform int method;
+    uniform float growthDelay;
     uniform float contourAmount;
     uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent;
     uniform vec2 peakWindow;
@@ -64,8 +66,15 @@
       vec2 b = texture(easeLut, vec2((lower+1.5)/${EASING_SAMPLES}.0,.5)).rg;
       return mix(dot(a,vec2(65280.0,255.0)),dot(b,vec2(65280.0,255.0)),fract(position))/65535.0;
     }
+    // The incoming photograph replaces the reconstruction only after the
+    // selected peak. The outgoing colors remain assembled as they leave.
+    float reconstructionTravel(float t){
+      if(!independent)return clamp((easedProgress(t)-.5)*2.0,0.0,1.0);
+      return easedProgress(clamp((t-peakWindow.y)/(1.0-peakWindow.y),0.0,1.0));
+    }
     float travelAt(float t) {
       if(inPlace)return 0.0;
+      if(method==3)return reconstructionTravel(t);
       if(independent)t=clamp((t-movementDelay)/(1.0-movementDelay),0.0,1.0);
       return easedProgress(t);
     }
@@ -162,7 +171,7 @@
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
       float localPhase=p;
-      p = independent ? travelAt(p) : easedProgress(p);
+      p = (independent||method==3) ? travelAt(p) : easedProgress(p);
       float envelope;
       if(independent){
         envelope=smoothstep(0.0,peakWindow.x,localPhase)*(1.0-smoothstep(peakWindow.y,1.0,localPhase));
@@ -175,6 +184,24 @@
       vec2 localUV = vec2(coordinate.x, clamp(localY, 0.5/size.y, 1.0-0.5/size.y));
       vec2 lane=laneUV(localUV,arriving);
       vec4 encoded = arriving ? texture(mapB, lane) : texture(mapA, lane);
+      if(method>0){
+        if(encoded.r<.5 || strength<=0.0)return photo(localUV,arriving);
+        vec4 bytes=floor(encoded*255.0+.5);
+        vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
+        float amount=strength*envelope;
+        if(method==1)return photo(source,arriving);
+        if(method==2){
+          vec2 front=arriving?texture(pathB,localUV).rg:texture(pathA,localUV).rg;
+          float arrival=dot(front,vec2(65280.0,255.0))/65535.0;
+          float delay=.93*growthDelay*arrival;
+          float span=1.0-.93*growthDelay;
+          float t=smoothstep(delay,delay+span,amount);
+          // Grow out from each nucleus without sampling through another cell.
+          return mix(photo(localUV,arriving),photo(source,arriving),t);
+        }
+        // The map already matches the current frame's target ranks.
+        return arriving?photo(localUV,true):photo(source,false);
+      }
       float sortedY = (encoded.r*255.0*256.0 + encoded.g*255.0)/65535.0;
       sortedY = (sortedY*(size.y-1.0)+0.5)/size.y;
       // Interpolate sampling coordinates, creating streaks without a color crossfade.
@@ -318,7 +345,8 @@
         vec2 q=vec2(uv.x,fract(uv.y-p));
         vec3 base=photo(q,uv.y<p);
         vec2 lane=laneUV(q,uv.y<p);
-        float eligible=uv.y<p?texture(mapB,lane).b:texture(mapA,lane).b;
+        vec4 mapped=uv.y<p?texture(mapB,lane):texture(mapA,lane);
+        float eligible=method==0?mapped.b:step(.5,mapped.r);
         if(maskSort)eligible*=region(uv,p);
         color=vec4(mix(vec3(dot(base,lumaWeights)*.24),mix(base,vec3(.13,.76,.83),.33),eligible),1.0);
         return;
@@ -433,7 +461,7 @@
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
   const flags=['classicEase','showRange','bypass','inPlace','independent','curved'];
-  const uniforms = Object.fromEntries([...samplers,'size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries([...samplers,'method','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -500,26 +528,38 @@
       return {data,texture:texture(data.data,canvas.width,canvas.height),field:texture(field,canvas.width,canvas.height)};
     });
     rebuildMaps();
+    methodThumbnails();
     positionFocus();
   }
   function useOtherEdges() {
-    return state.two && settings.edgeStop > 0 && settings.edgeSource === 'other';
+    return state.two && (settings.algorithm==='reconstruct'||(settings.algorithm==='classic'&&settings.edgeStop>0&&settings.edgeSource==='other'));
   }
   function edgeGuide(index) {
     return useOtherEdges() ? state.frames[1-index].data.data : undefined;
   }
+  const animatedSort=method=>method==='gravity'||method==='reconstruct';
+  const peakAmount=o=>o.algorithm==='gravity'?1:o.resemblance;
   function rebuildMaps(mapped=null) {
     state.maps.forEach(map=>{
       gl.deleteTexture(map.sort);
       if(map.path)gl.deleteTexture(map.path);
     });
     state.maps=state.frames.map((frame,index)=>{
-      const {map,paths}=mapped?mapped[index]:buildSort(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
+      const rank=animatedSort(settings.algorithm)?
+        prepareAnimatedSort(frame.data.data,edgeGuide(index),canvas.width,canvas.height,settings):null;
+      const {map,paths}=rank?{map:rank(peakAmount(settings))}:
+        mapped?mapped[index]:buildSort(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
       let count=0;
-      for(let i=2;i<map.length;i+=4)count+=map[i]===255;
+      if(settings.algorithm==='classic'){
+        for(let i=2;i<map.length;i+=4)count+=map[i]===255;
+      }else{
+        for(let i=0;i<map.length;i+=4)count+=map[i]>>7;
+      }
       frame.eligible=count/(map.length/4);
-      return {sort:texture(map,canvas.width,canvas.height),path:paths?texture(paths,canvas.width,canvas.height):null};
+      return {algorithm:settings.algorithm,rank,amount:peakAmount(settings),buffer:rank?map:null,
+        sort:texture(map,canvas.width,canvas.height),path:paths?texture(paths,canvas.width,canvas.height):null};
     });
+    $('sortBusy').hidden=true;
     updateSortNotice();
     scheduleThumbnails();
     render();
@@ -530,11 +570,16 @@
   function cancelPreviewMaps(){
     previewWorkers.forEach(worker=>worker.terminate());
     previewWorkers=[];pendingMaps=null;remapAgain=false;
+    $('sortBusy').hidden=true;
   }
   function workerResult({map,paths}){
     return {map:new Uint8Array(map),paths:paths?new Uint8Array(paths):null};
   }
   function scheduleMaps() {
+    if(animatedSort(settings.algorithm)){
+      cancelPreviewMaps();rebuildMaps();return;
+    }
+    $('sortBusy').hidden=false;
     if(pendingMaps){remapAgain=true;return;}
     const maps=pendingMaps=[];
     let remaining=state.frames.length;
@@ -561,10 +606,16 @@
   }
   const inPlace=()=>!state.two&&settings.movement==='still';
   const independent=()=>settings.distortionTiming==='custom';
-  const motionDelay=()=>independent()&&!inPlace()?settings.preRoll:0;
+  const motionDelay=()=>independent()&&!inPlace()?(settings.algorithm==='reconstruct'?
+    distortionWindow(settings.peakAt,settings.linger).end:settings.preRoll):0;
   const moveTime=t=>inPlace()?0:clamp((t-motionDelay())/(1-motionDelay()));
-  const staggerAmount=()=>settings.stagger*(settings.progressive?settings.strength:1);
+  const staggerAmount=()=>settings.algorithm==='classic'?settings.stagger*(settings.progressive?settings.strength:1):0;
   function total(){return (settings.duration+settings.hold)*(state.two?2:1);}
+  function uploadRanks(entry,amount,data){
+    gl.bindTexture(gl.TEXTURE_2D,entry.sort);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
+    entry.amount=amount;
+  }
   function drawFrame(frame,fx,thumbnail=false) {
     const preview=!thumbnail&&!state.export;
     const picking=preview&&state.picking!==null;
@@ -579,15 +630,25 @@
     gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&!!state.showRange));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
     const ma=state.maps[frame.outgoing],mb=state.maps[frame.incoming];
-    gl.uniform1i(uniforms.curved,Number(!!ma.path));
+    const classic=ma.algorithm==='classic';
+    if(ma.rank&&ma.algorithm===settings.algorithm&&frame.progress>0&&!picking){
+      const amount=animatedAmount(frame.progress,settings);
+      if(ma.amount!==amount)uploadRanks(ma,amount,ma.rank(amount,ma.buffer));
+      if(ma.algorithm==='gravity'&&ma!==mb&&mb.amount!==amount){
+        uploadRanks(mb,amount,mb.rank(amount,mb.buffer));
+      }
+    }
+    gl.uniform1i(uniforms.method,METHODS.indexOf(ma.algorithm));
+    gl.uniform1f(uniforms.growthDelay,settings.growth);
+    gl.uniform1i(uniforms.curved,Number(classic&&!!ma.path));
     gl.uniform1f(uniforms.contourAmount,settings.contour);
     [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort]
       .forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
-    gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,settings.strength);
+    gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,ma.algorithm==='reconstruct'?1:settings.strength);
     gl.uniform1f(uniforms.stagger,staggerAmount());
-    gl.uniform1f(uniforms.sortWidth,settings.width);
-    gl.uniform1f(uniforms.sortGap,settings.gap);
+    gl.uniform1f(uniforms.sortWidth,classic?settings.width:1);
+    gl.uniform1f(uniforms.sortGap,classic?settings.gap:0);
     gl.uniform1f(uniforms.pixelScale,state.renderScale);
     gl.uniform2f(uniforms.focusPoint,fx.focusX,fx.focusY);
     gl.uniform1f(uniforms.focusSize,fx.focusSize);
@@ -722,13 +783,16 @@
     $('timeline').title=segments.map(el=>el.title).join('  /  ');
     updateEventEditor();updateEventTrack();
   }
-  function setMode(two) {
+  function setMode(two,remapping=false) {
     clearPeak();
     stopPicking();
     const wasGuided=useOtherEdges();
+    if(!two&&settings.algorithm==='reconstruct'){
+      settings.algorithm='classic';commitSort();
+    }
     state.two=two;state.time=0;
     updateSelectionFields();updateEnvelope();
-    if(wasGuided!==useOtherEdges())scheduleMaps();
+    if (!remapping&&wasGuided!==useOtherEdges())scheduleMaps();
     updateModeFields();
     updateSortNotice();
     updateSummary();scheduleThumbnails();render();
@@ -842,18 +906,19 @@
   function updateEnvelope(){
     $('movementField').hidden=state.two;
     $('movement').value=settings.movement;
-    $('durationLabel').textContent=inPlace()?'Sort time':'Travel time';
-    $('duration').setAttribute('aria-label',inPlace()?'Sort duration in seconds':'Travel duration in seconds');
+    $('durationLabel').textContent=inPlace()?'Sort time':settings.algorithm==='reconstruct'?'Transition time':'Travel time';
+    $('duration').setAttribute('aria-label',$('durationLabel').textContent+' in seconds');
     $('timingEditor').hidden=!independent();
     $('distortionTiming').value=settings.distortionTiming;
     $('distortionTiming').options[0].textContent=inPlace()?'Use curve':'Follow motion';
-    $('preRoll').closest('label').hidden=inPlace();
+    $('preRoll').closest('label').hidden=inPlace()||settings.algorithm==='reconstruct';
     $('editCurve').hidden=$('easing').closest('label').hidden=inPlace()&&independent();
     $('followField').hidden=inPlace()||!usesPaint();
     const window=distortionWindow(settings.peakAt,settings.linger);
     const points=Array.from({length:161},(_,i)=>{
       const t=i/160;
-      return (10+t*260)+' '+(60-distortionAt(t,window)*50);
+      const level=settings.algorithm==='reconstruct'&&t>=window.start?1:distortionAt(t,window);
+      return (10+t*260)+' '+(60-level*50);
     });
     $('envelopePath').setAttribute('d','M'+points.join('L'));
     $('envelopeArea').setAttribute('d','M'+points.join('L')+'Z');
@@ -960,8 +1025,9 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength'];
+  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','resemblance'];
   const pixelsField=id=>id==='width'||id==='gap';
+  const wholeField=id=>pixelsField(id)||id==='seedCount';
   const sortHistory=[],sortFuture=[];
   const sortValues=()=>Object.fromEntries([...Object.keys(presets.cascade),...Object.keys(selectionDefaults)].map(k=>[k,settings[k]]));
   let committedSort=sortValues();
@@ -982,6 +1048,7 @@
     if(state.showRange)showRange(false);
     to.push(committedSort);committedSort=from.pop();
     Object.assign(settings,committedSort);
+    if(settings.algorithm==='reconstruct'&&!state.two)setMode(true,true);
     updateHistory();refreshSort(true);
   }
   $('undoSort').onclick=()=>restoreSort(sortHistory,sortFuture);
@@ -992,6 +1059,10 @@
     commitSort();refreshSort(true);
   };
   const sortTitles={
+    cohesion:'Keep longer groups of similar colors together as they fall. At 0% every pixel moves separately.',
+    seedCount:'How many growth points to place across the photo.',
+    growth:'Higher values keep the outer facets unchanged until the growth front arrives.',
+    resemblance:'Match the brightness pattern of the other photo while preserving the source colors.',
     strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
     length:'Maximum length of a sorted run as a percentage of the image height.',
     width:'Columns that sort and travel together. 1 px is one column at any output size.',
@@ -1012,16 +1083,19 @@
   }
   function updateSortNotice(){
     const none=state.frames.slice(0,state.two?2:1).filter(frame=>frame.eligible===0).length;
+    const classic=settings.algorithm==='classic',reconstruct=settings.algorithm==='reconstruct';
     const suggestion=settings.useColor?'Increase tolerance or turn off Target color.':
-      settings.minSaturation?'Reduce Min saturation.':settings.edgeStop?'Reduce Protect edges.':
-      settings.lower||settings.upper<1?'Widen the brightness range.':'Increase distortion or length.';
-    const message=!settings.strength?(!inPlace()&&!settings.progressive&&settings.stagger?
+      settings.minSaturation?'Reduce Min saturation.':(classic||settings.algorithm==='gravity')&&settings.edgeStop?'Reduce Protect edges.':
+      settings.lower||settings.upper<1?'Widen the brightness range.':classic?'Increase distortion or length.':'Check the image transparency.';
+    const message=reconstruct&&!settings.resemblance?'Reconstruction is off.':!reconstruct&&!settings.strength?(settings.algorithm==='classic'&&!inPlace()&&!settings.progressive&&settings.stagger?
       'Distortion is off. Stagger still controls travel.':'Distortion is off.'):
       none?(none===(state.two?2:1)?'No eligible pixels. ':
         'No eligible pixels in image '+(state.frames[0].eligible?'B':'A')+'. ')+suggestion:
       settings.scope==='paint'&&settings.maskSort&&(!strokes.length||strokes.at(-1).clear)?'Paint an area to enable sorting.':'';
     $('sortNotice').textContent=message;$('sortNotice').hidden=!message;
-    const restricted=settings.lower>0||settings.upper<1||settings.minSaturation||settings.useColor||settings.edgeStop||settings.progressive||settings.gap;
+    const restricted=settings.lower>0||settings.upper<1||settings.minSaturation||settings.useColor||
+      (settings.algorithm==='classic'&&(settings.edgeStop||settings.progressive||settings.gap))||
+      (settings.algorithm==='gravity'&&settings.edgeStop);
     const selection=state.frames.slice(0,state.two?2:1).map(f=>{
       const percent=Math.round(100*f.eligible);
       return (percent===0&&f.eligible>0?'<1':percent)+'%';
@@ -1030,7 +1104,68 @@
     $('rangeHint').classList.toggle('active',restricted);
     $('rangeHint').title='Sortable pixels before the region mask, in image order';
   }
+  // Compare the same clean, centered portion of A at full strength. These
+  // are small independent sorts, not cached pictures or the user's masks.
+  function methodThumbnails(){
+    const w=216,h=100;
+    const a=fitImage(state.images[0],w,h).data,b=fitImage(state.images[1],w,h).data;
+    for(const button of document.querySelectorAll('[data-method]')){
+      const algorithm=button.dataset.method;
+      const options={...selectionDefaults,...presets.cascade,algorithm};
+      const {map}=buildSort(a,w,h,options,b);
+      const canvas=button.firstElementChild;
+      canvas.width=w;canvas.height=h;
+      const ctx=canvas.getContext('2d'), result=ctx.createImageData(w,h);
+      for(let i=0;i<w*h;i++){
+        const j=4*i;
+        const x=algorithm==='classic'?i%w:((map[j]&63)<<8)+map[j+1];
+        const y=algorithm==='classic'?Math.round(((map[j]<<8)+map[j+1])*(h-1)/65535):
+          ((map[j+2]&63)<<8)+map[j+3];
+        const k=4*(y*w+x);
+        result.data[j]=a[k];result.data[j+1]=a[k+1];result.data[j+2]=a[k+2];result.data[j+3]=a[k+3];
+      }
+      ctx.putImageData(result,0,0);
+    }
+  }
+  function updateMethodUI(){
+    const method=settings.algorithm,classic=method==='classic';
+    document.querySelectorAll('[data-method]').forEach(button=>{
+      button.setAttribute('aria-pressed',String(button.dataset.method===method));
+    });
+    document.querySelector('.sorting .presets').hidden=!classic;
+    $('progressive').hidden=$('ordering').hidden=!classic;
+    for(const id of ['length','width','stagger','contour'])$(id).closest('label').hidden=!classic;
+    $('strength').closest('.slider-field').hidden=method==='reconstruct';
+    $('locality').value=String(settings.locality);
+    $('gravityOptions').hidden=method!=='gravity';
+    $('crystalOptions').hidden=method!=='crystal';
+    $('reconstructOptions').hidden=method!=='reconstruct';
+    $('weight').value=settings.weight;
+    $('gravityDirection').value=settings.gravityDirection;
+    $('edgeStop').closest('label').hidden=!classic&&method!=='gravity';
+    $('edgeSource').closest('label').hidden=!classic||!settings.edgeStop||!state.two;
+    $('strength').closest('.slider-field').title=classic?sortTitles.strength:
+      method==='gravity'?'Pull heavier colors farther through lighter ones. Double-click to reset.':
+      'Maximum effect during the animation. Double-click to reset.';
+  }
+  function chooseMethod(method){
+    if(settings.algorithm===method)return;
+    if(state.showRange)showRange(false);
+    settings.algorithm=method;
+    if(method==='reconstruct'&&!state.two)setMode(true,true);
+    commitSort();refreshSort(true);
+  }
+  document.querySelectorAll('[data-method]').forEach(button=>{
+    button.onclick=()=>chooseMethod(button.dataset.method);
+  });
+  $('reseed').onclick=()=>{
+    settings.crystalSeed=settings.crystalSeed%999999+1;
+    commitSort();refreshSort(true);
+  };
   function updateSelectionFields(){
+    updateMethodUI();
+    for(const id of ['weight','gravityDirection','cohesion','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
+    $('locality').disabled=!settings.resemblance;
     $('stagger').disabled=(settings.progressive||inPlace())&&!settings.strength;
     const noMotion=!settings.strength&&($('stagger').disabled||!settings.stagger);
     $('width').disabled=$('gap').disabled=noMotion;
@@ -1046,7 +1181,6 @@
     $('targetColor').value=settings.targetColor;
     $('pickB').hidden=!state.two;
     $('tolerance').closest('label').hidden=!settings.useColor;
-    $('edgeSource').closest('label').hidden=!settings.edgeStop||!state.two;
     $('edgeSource').value=settings.edgeSource;
     for(const id of ['useColor','descending','mirror'])$(id).checked=settings[id];
     $('sortKey').value=settings.key;
@@ -1056,13 +1190,13 @@
   function refreshSort(remap,restoring=false){
     $('minLength').max=Math.max(1,Math.round(settings.length*100)-1);
     for(const id of sortFields){
-      const value=pixelsField(id)?settings[id]:Math.round(settings[id]*100);
+      const value=wholeField(id)?settings[id]:Math.round(settings[id]*100);
       $(id).value=value;
-      $(id+'Value').textContent=value+(pixelsField(id)?' px':'%');
+      $(id+'Value').textContent=value+(pixelsField(id)?' px':id==='seedCount'?'':'%');
       fillRange($(id));
     }
     for(const id of ['length','sortKey','descending','mirror','variation','contour','minLength'])$(id).disabled=settings.strength===0;
-    updateSelectionFields();updatePeakMarkers();
+    updateSelectionFields();updateEnvelope();
     document.querySelectorAll('[data-preset]').forEach(button=>{
       const match=!settings.progressive&&!settings.contour&&!settings.minLength&&Object.entries(presets[button.dataset.preset]).every(([k,v])=>settings[k]===v);
       button.classList.toggle('selected',match);button.setAttribute('aria-pressed',String(match));
@@ -1076,12 +1210,12 @@
   for(const id of sortFields){
     $(id).closest('.slider-field').title=sortTitles[id]+' Double-click to reset.';
     $(id).addEventListener('input',()=>{
-      settings[id]=Number($(id).value)/(pixelsField(id)?1:100);
+      settings[id]=Number($(id).value)/(wholeField(id)?1:100);
       if(id==='length')settings.minLength=Math.min(settings.minLength,(Number($(id).value)-1)/100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&(id==='stagger'||id==='contour'||(id==='strength'&&!settings.progressive)))showRange(false);
-      refreshSort(id!=='stagger'&&(id!=='strength'||settings.progressive));
+      if(state.showRange&&(['stagger','contour','cohesion','growth','seedCount','resemblance'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
+      refreshSort(id!=='stagger'&&id!=='growth'&&id!=='resemblance'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)));
     });
     $(id).addEventListener('change',commitSort);
     $(id).ondblclick=()=>{
@@ -1090,11 +1224,16 @@
       commitSort();refreshSort(true);
     };
   }
-  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor']){
+  $('locality').onchange=()=>{
+    settings.locality=Number($('locality').value);
+    if(state.showRange)showRange(false);
+    commitSort();refreshSort(true);
+  };
+  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection']){
     $(id).onchange=()=>{
       settings[id==='sortKey'?'key':id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
       if(id==='targetColor')settings.useColor=true;
-      if(state.showRange&&['sortKey','descending','mirror'].includes(id))showRange(false);
+      if(state.showRange&&['sortKey','descending','mirror','weight','gravityDirection'].includes(id))showRange(false);
       commitSort();refreshSort(true);
     };
   }
@@ -1394,7 +1533,9 @@
   };
   function paintOffset(){
     if(!settings.followPhoto||inPlace())return 0;
-    return cubicEase(moveTime(timeline(state.time,settings.duration,settings.hold,state.two).progress),settings.curve);
+    const t=timeline(state.time,settings.duration,settings.hold,state.two).progress;
+    if(settings.algorithm==='reconstruct'&&!independent())return clamp(2*cubicEase(t,settings.curve)-1);
+    return cubicEase(moveTime(t),settings.curve);
   }
   function positionPaint(){
     const y=paintOffset()*paintLayer.height;
@@ -1810,25 +1951,57 @@
     if(!response.ok){const error=await response.json();throw new Error(error.error||'The local export failed.');}
     return response;
   }
-  function buildExportMap(job,data,config,options,guide){
+  // Reuse the worker's source ordering for the entire build. Transfer the
+  // previous frame's buffer back to avoid allocating a full map every frame.
+  function requestMap(job,worker,message,buffers){
     return new Promise((resolve,reject)=>{
-      if(job.controller.signal.aborted){reject(new DOMException('Export cancelled','AbortError'));return;}
-      const worker=new Worker('sort-worker.js');
-      const finish=(error,map)=>{worker.terminate();job.controller.signal.removeEventListener('abort',abort);error?reject(error):resolve(map);};
+      const signal=job.controller.signal;
+      const finish=(error,map)=>{
+        worker.onmessage=worker.onerror=null;
+        signal.removeEventListener('abort',abort);
+        error?reject(error):resolve(map);
+      };
       const abort=()=>finish(new DOMException('Export cancelled','AbortError'));
-      job.controller.signal.addEventListener('abort',abort,{once:true});
+      if(signal.aborted){abort();return;}
+      signal.addEventListener('abort',abort,{once:true});
       worker.onmessage=event=>finish(event.data.error?new Error(event.data.error):null,workerResult(event.data));
       worker.onerror=()=>finish(new Error('Could not prepare full-resolution sorting. Try a smaller export size.'));
-      const buffers=[data.data.buffer];
-      if(guide)buffers.push(guide.buffer);
-      worker.postMessage({pixels:data.data.buffer,width:config.width,height:config.height,settings:options,guide},buffers);
+      try{worker.postMessage(message,buffers);}catch(error){finish(error);}
     });
+  }
+  async function buildExportMap(job,data,config,options,guide){
+    const worker=new Worker('sort-worker.js');
+    const dynamic=animatedSort(options.algorithm);
+    const pixels=data.data.buffer, buffers=[pixels];
+    if(guide)buffers.push(guide.buffer);
+    const amount=dynamic?peakAmount(options):undefined;
+    try{
+      const result=await requestMap(job,worker,{pixels,width:config.width,height:config.height,settings:options,guide,amount},buffers);
+      if(!dynamic)return result;
+      job.workers.push(worker);
+      return {...result,worker,amount};
+    }finally{
+      if(!job.workers.includes(worker))worker.terminate();
+    }
+  }
+  async function rankExportFrame(job){
+    const frame=timeline(state.time,settings.duration,settings.hold,state.two);
+    if(frame.progress===0)return;
+    const amount=animatedAmount(frame.progress,settings);
+    const entries=settings.algorithm==='gravity'?state.maps:[state.maps[frame.outgoing]];
+    for(const entry of entries){
+      if(amount===entry.amount)continue;
+      const buffer=entry.buffer;
+      const {map}=await requestMap(job,entry.worker,{amount,buffer},[buffer]);
+      entry.buffer=map.buffer;
+      uploadRanks(entry,amount,map);
+    }
   }
   $('startExport').onclick=async()=>{
     if(state.export||!encoderInfo?.available)return;
     flushMaps();
     const config=exportConfig();
-    const job={token:encoderInfo.token,id:null,cancelled:false,controller:new AbortController(),textures:[],oldTime:state.time,
+    const job={token:encoderInfo.token,id:null,cancelled:false,controller:new AbortController(),textures:[],workers:[],oldTime:state.time,
       previous:{frames:state.frames,maps:state.maps,width:canvas.width,height:canvas.height}};
     state.export=job;document.body.classList.add('exporting');
     $('exportOptions').disabled=true;$('startExport').disabled=true;$('cancelExport').textContent='Cancel export';
@@ -1846,12 +2019,12 @@
         const data=fitImage(state.images[i],config.width,config.height);
         const image=texture(data.data,config.width,config.height);job.textures.push(image);frames.push({texture:image,field:job.previous.frames[i].field});
         const guide=useOtherEdges()?fitImage(state.images[1-i],config.width,config.height).data:undefined;
-        const {map,paths}=await buildExportMap(job,data,config,options,guide);
+        const {map,paths,worker,amount}=await buildExportMap(job,data,config,options,guide);
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
         const sort=texture(map,config.width,config.height);job.textures.push(sort);
         const path=paths?texture(paths,config.width,config.height):null;
         if(path)job.textures.push(path);
-        maps.push({sort,path});
+        maps.push({sort,path,algorithm:options.algorithm,worker,amount,buffer:worker?map.buffer:null});
       }
       // Do not abort session creation: receive its ID so even a concurrent cancel can clean it up.
       const response=await exportRequest(job,'',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)},false);
@@ -1863,7 +2036,9 @@
       const pixels=new Uint8Array(config.width*config.height*4);
       for(let i=0;i<config.frames;i++){
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
-        state.time=i/config.frames*total();render();
+        state.time=i/config.frames*total();
+        if(animatedSort(options.algorithm))await rankExportFrame(job);
+        render();
         gl.readPixels(0,0,config.width,config.height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
         if(gl.getError()!==gl.NO_ERROR||gl.isContextLost())throw new Error('The GPU could not render this frame. Try a smaller export size.');
         await exportRequest(job,`/${job.id}/frame/${i}`,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:pixels});
@@ -1887,6 +2062,7 @@
       $('exportStatus').textContent=job.cancelled?'Export cancelled.':`Export failed: ${error.message}${error instanceof TypeError?' Keep the launcher running and check the firewall.':''}`;
     }finally{
       if(job.id)await exportRequest(job,`/${job.id}`,{method:'DELETE'},false).catch(()=>{});
+      job.workers.forEach(worker=>worker.terminate());
       job.textures.forEach(tex=>gl.deleteTexture(tex));
       state.frames=job.previous.frames;state.maps=job.previous.maps;state.time=job.oldTime;state.renderScale=1;
       canvas.width=job.previous.width;canvas.height=job.previous.height;gl.viewport(0,0,canvas.width,canvas.height);

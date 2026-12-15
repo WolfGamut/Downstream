@@ -1,4 +1,4 @@
-# Downstream Dev 0.4
+# Downstream Dev 0.5
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -10,6 +10,18 @@ The app runs locally with Node.js and a browser supporting WebGL 2. No package i
 - **Open project** validates the file and decodes the images before applying the edit. It opens paused at the saved time. Try [Incoming edges.downstream](<examples/Incoming edges.downstream>) to compare incoming and same-image edges, Classic and in-place sorting.
 - **Add** saves a named variation in this session. Restore it from the Project menu. The 24 available slots share the current photos, so replacing A or B replaces it for every variation. Save a separate project before changing photos to preserve the previous set.
 - **Restore previous edit** switches back after opening a project, restoring a variation or removing one. This one-step recovery stays in memory. Importing a replacement image clears it. Save again to keep your changes. Undo stacks and export options are session controls.
+
+## Sorting methods
+
+Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Use the Project menu to restore each variation and press Play. Gravity and Crystallization run in place for three seconds each. Reconstruction runs a six-second two-image loop.
+
+The four thumbnails use the same center crop and default method settings. Change images to refresh them. Selection and timing apply to all methods. Classic has its own streak, width, stagger, contour and ordering controls.
+
+- **Gravity** groups pixels with similar color along the chosen axis. Set **Heaviest** to highlights, shadows or saturated colors. **Distortion** changes how far groups can overtake each other. **Cohesion** controls how much similar material stays together. Set it to 0% to move individual pixels. **Protect edges** stops them at color boundaries. The gravity direction affects sorting inside the image. The conveyor still travels down.
+- **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
+- **Reconstruction** enables two images. Choose image B or keep the sample. The outgoing pixels rearrange by brightness to draw B, then B enters from above. Both roles swap on the return trip. **Resemblance** controls how closely to follow B. **Match within** limits where colors come from. Small tiles can leave visible seams. Use the whole image for the closest brightness match. With independent timing, **Linger** holds the assembled image before the conveyor starts. Selecting one image returns to Classic.
+
+At full strength, before spatial masks or effects, each completed sort uses the original eligible pixels once. Gravity and Reconstruction recalculate their ordering on each changing frame, so previews may skip frames on large edits. The exporter computes each frame at the requested output resolution. Crystallization uses an extra texture per image, Gravity caches the layer boundaries, and Reconstruction caches both source orders in memory. If the full-size job runs out of memory, choose a smaller size in Export video.
 
 ## Try contour sorting
 
@@ -28,7 +40,7 @@ For your own image, start with **Movement → In place**, **Column stagger → 0
 
 Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger with Ease in/out. Each column has its own sorting boundaries and timing at 1 px. For motion closer to the early prototype, use 5 px.
 
-## Sorting controls
+## Classic sorting controls
 
 | Control | Action |
 | --- | --- |
@@ -48,7 +60,7 @@ The percentages are relative to image height. A range of **8–30%** gives neigh
 
 Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
-Brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and videos.
+In Classic, brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and videos.
 
 **Pick A** or **Pick B** shows the clean fitted image. Click the preview to sample a color or press Escape to cancel. **Tolerance** ranges from an exact RGB match to every color. **Min saturation** excludes grays and muted tones. Colors sampled from a downscaled preview can differ from the original pixels, so adjust tolerance for full-size exports.
 
