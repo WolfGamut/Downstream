@@ -284,6 +284,12 @@ select,.number-unit,.seed-row input { background:#27282d; border:1px solid #5354
 .seed-row { display:flex; gap:9px; align-items:center; margin-top:16px }
 .seed-row input { width:70px }
 .seed-row button { font-size:11px; flex:1 }
+#staggerTools { margin-top:5px; font-size:12px; color:#ccced7 }
+#staggerTools label { margin-right:auto }
+#staggerTools:has(:disabled) :is(label,input) { opacity:.5 }
+#staggerTools input { width:86px; padding:5px 7px; font:12px var(--mono) }
+#staggerTools button { flex:none; padding:5px 10px }
+#staggerTools .icon { width:14px; height:14px; color:var(--teal) }
 .curve-editor {
   margin-top:16px;
   border:1px solid var(--border);

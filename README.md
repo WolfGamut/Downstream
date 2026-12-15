@@ -1,4 +1,4 @@
-# Downstream Dev 0.7.0
+# Downstream Dev 0.7.1
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -85,7 +85,8 @@ Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger 
 | Progressive | As Distortion rises, more sections of the image sort, streaks lengthen, soft edge stops release and stagger increases. At 100% it reaches the manual settings. |
 | Streak length | Caps each sorted run as a fraction of the image height. |
 | Sort width | Groups 1–64 columns for sorting and stagger. The value counts pixels in each rendered frame. A 1 px sort stays one column wide in a full-resolution export. |
-| Column stagger | Delays groups of columns during travel. With Follow contours enabled, neighboring delays become smoother to keep the curves visible. |
+| Column stagger | Offsets when each column starts sorting or moving. Follow contours smooths neighboring delays to keep the curves visible. |
+| Stagger seed | Click **Shuffle** for new column delays or enter a number from 0 to 999999 to repeat a pattern. Zero restores the original timing. Projects and variations remember the seed. |
 | Follow contours | Steers each downward sorting path along the photo's local brightness contours. At 0% the original vertical sort and stagger are unchanged. Flat regions still sort vertically. |
 | Selection | Combines brightness, saturation, transparency, target color and edge stops. Region controls where the effect appears. |
 | Order & length | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. |

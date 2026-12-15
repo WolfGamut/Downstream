@@ -91,6 +91,11 @@
         <label class="slider-field"><span>Streak length <output id="lengthValue">30%</output></span><input id="length" type="range" min="3" max="80" step="1" value="30"></label>
         <label class="slider-field"><span>Sort width <output id="widthValue">1 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="1"></label>
         <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
+        <div class="seed-row" id="staggerTools">
+          <label for="staggerSeed">Stagger seed</label>
+          <input id="staggerSeed" type="number" min="0" max="999999" step="1" value="0">
+          <button id="shuffleStagger" class="button quiet" aria-label="Shuffle column delays"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3c2 0 3-1 4.5-3.5m3-5C15 7 16 6 18 6h3m-3-3 3 3-3 3"/></svg>Shuffle</button>
+        </div>
         <label class="slider-field"><span>Follow contours <output id="contourValue"></output></span><input id="contour" aria-label="Follow contours" type="range" min="0" max="100" value="0"></label>
         <div id="gravityOptions" hidden>
           <div id="gravityBehaviors" class="segmented" role="group" aria-label="Gravity behavior">

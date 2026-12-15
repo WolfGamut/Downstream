@@ -2,7 +2,11 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.7.0
+## Current build · Dev 0.7.1
+
+Classic has a separate **Stagger seed** below Column stagger. Shuffle changes both the individual delays and the smooth wave used by Follow contours. Seed 0 keeps the original timing for older projects. Changing this seed leaves the sort order, streak lengths and glitch settings intact.
+
+### Gravity
 
 Single photos start in place across the editor. Choose **Timing → Movement → Down** for the conveyor. Existing projects retain their movement settings.
 

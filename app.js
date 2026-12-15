@@ -49,6 +49,8 @@
     uniform float focusSize, lookScale;
     uniform int scope;
     uniform float progress, strength, stagger, sortWidth, sortGap, pixelScale;
+    uniform uint staggerSeed;
+    uniform vec2 staggerPhase;
     uniform float damage, rgbDrag, sliceTear, echoTrail, glitchDensity, glitchSeed;
     uniform float freezeAmount, timeDisplace, bendAmount, blockDamage, feedbackAmount, blockSize, freezeLength;
     uniform float meltAmount, reliefAmount, vortexAmount, glassAmount, weaveAmount, printAmount;
@@ -235,12 +237,15 @@
       float column = floor(coordinate.x * size.x / stride);
       float left = column * stride;
       float center = (left + min(left + sortWidth, size.x)) * 0.5 / size.x;
-      float jitter = fract(sin(column*127.1+311.7)*43758.5453);
-      float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(center*11.0))) * stagger;
+      // Zero keeps the original delay pattern for existing edits.
+      float jitter = staggerSeed == 0u ? fract(sin(column*127.1+311.7)*43758.5453)
+        : hashValue(uint(column)*1597334677u ^ staggerSeed*3812015801u);
+      float delay = (0.55*jitter + 0.45*(0.5+0.5*sin(center*11.0+staggerPhase.x))) * stagger;
       // Delay adjacent columns smoothly when following contours. Independent
       // per-column jitter would shear a curved path into vertical slivers.
       if(curved){
-        float wave=.5+.23*sin(center*8.0)+.075*sin(center*21.0+1.8);
+        float wave=staggerSeed==0u ? .5+.23*sin(center*8.0)+.075*sin(center*21.0+1.8)
+          : .5+.23*sin(center*8.0+staggerPhase.x)+.075*sin(center*21.0+1.8+staggerPhase.y);
         delay=mix(delay,wave*stagger,smoothstep(0.0,.24,contourAmount));
       }
       float p = clamp((phase-delay)/(1.0-stagger),0.0,1.0);
@@ -552,7 +557,7 @@
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
   const flags=['classicEase','showRange','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
-  const uniforms = Object.fromEntries([...samplers,'method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries([...samplers,'method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','staggerSeed','staggerPhase','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -768,6 +773,9 @@
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,ma.algorithm==='reconstruct'?1:settings.strength);
     gl.uniform1f(uniforms.stagger,staggerAmount());
+    const seed=classic?settings.staggerSeed:0;
+    gl.uniform1ui(uniforms.staggerSeed,seed);
+    gl.uniform2f(uniforms.staggerPhase,seed?2*Math.PI*seededNoise(seed,0):0,seed?2*Math.PI*seededNoise(seed,1):0);
     gl.uniform1f(uniforms.sortWidth,classic?settings.width:1);
     gl.uniform1f(uniforms.sortGap,classic?settings.gap:0);
     gl.uniform1f(uniforms.pixelScale,state.renderScale);
@@ -1255,6 +1263,8 @@
   }));
   const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending','erosion','viscosity'];
   const colorFields=['colorMode','colorSpread','colorBlending'];
+  const renderOnlyFields=[...colorFields,'stagger','staggerSeed'];
+  const staggerSeed=$('staggerSeed');
   const pixelsField=id=>id==='width'||id==='gap'||id==='strandWidth';
   const wholeField=id=>pixelsField(id)||id==='seedCount';
   const sortHistory=[],sortFuture=[];
@@ -1276,7 +1286,7 @@
     if(!from.length)return;
     if(state.showRange)showRange(false);
     to.push(committedSort);committedSort=from.pop();
-    const remap=Object.keys(committedSort).some(key=>!colorFields.includes(key)&&settings[key]!==committedSort[key]);
+    const remap=Object.keys(committedSort).some(key=>!renderOnlyFields.includes(key)&&settings[key]!==committedSort[key]);
     Object.assign(settings,committedSort);
     if(settings.algorithm==='reconstruct'&&!state.two)setMode(true,true);
     updateHistory();refreshSort(remap);
@@ -1303,7 +1313,7 @@
     strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
     length:'Maximum length of a sorted run as a percentage of the image height.',
     width:'Columns that sort and travel together. 1 px is one column at any output size.',
-    stagger:'Delay columns during travel. Curved paths use a smooth wave of delays.',
+    stagger:'Offset when each column starts moving or sorting. Curved paths use a smooth wave of delays.',
     lower:'Protect pixels darker than this brightness.',
     upper:'Protect pixels brighter than this brightness.',
     contour:'Bend sorting paths along image contours. At 0% streaks stay vertical.',
@@ -1375,7 +1385,7 @@
       button.setAttribute('aria-pressed',String(button.dataset.method===method));
     });
     document.querySelector('.sorting .presets').hidden=!classic;
-    $('progressive').hidden=$('ordering').hidden=!classic;
+    $('progressive').hidden=$('ordering').hidden=$('staggerTools').hidden=!classic;
     for(const id of ['length','width','stagger','contour'])$(id).closest('label').hidden=!classic;
     $('strength').closest('.slider-field').hidden=method==='reconstruct';
     $('flowDirection').value=settings.flowDirection;
@@ -1424,7 +1434,11 @@
     updateMethodUI();
     for(const id of ['weight','gravityDirection','cohesion','erosion','viscosity','attraction','placePull','resetPull','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
     $('stagger').disabled=(settings.progressive||inPlace())&&!settings.strength;
-    const noMotion=!settings.strength&&($('stagger').disabled||!settings.stagger);
+    const noStagger=$('stagger').disabled||!settings.stagger;
+    staggerSeed.disabled=$('shuffleStagger').disabled=noStagger;
+    $('staggerTools').title=$('stagger').disabled?'Raise Distortion to enable stagger.':
+      !settings.stagger?'Raise Column stagger to change the timing pattern.':'0 restores the original timing pattern.';
+    const noMotion=!settings.strength&&noStagger;
     $('width').disabled=$('gap').disabled=noMotion;
     $('progressive').setAttribute('aria-pressed',String(settings.progressive));
     $('patternRow').hidden=!settings.strength||(!settings.variation&&!settings.minLength&&(!settings.progressive||settings.strength===1));
@@ -1446,6 +1460,7 @@
   }
   function refreshSort(remap,restoring=false,field){
     $('minLength').max=Math.max(1,Math.round(settings.length*100)-1);
+    if(staggerSeed.valueAsNumber!==settings.staggerSeed)staggerSeed.value=settings.staggerSeed;
     for(const id of sortFields){
       const value=wholeField(id)?settings[id]:Math.round(settings[id]*100);
       $(id).value=value;
@@ -1461,7 +1476,7 @@
     updateSortNotice();
     if(!state.frames.length||restoring)return;
     if(!state.showRange)inspectSort();
-    if(remap&&!colorFields.includes(field))scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
+    if(remap&&!renderOnlyFields.includes(field))scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
     else scheduleThumbnails();
     render();
   }
@@ -1474,7 +1489,7 @@
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
       if(state.showRange&&(colorFields.includes(id)||['stagger','contour','cohesion','erosion','viscosity','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
       if(id==='strength'&&gravity())state.maps.forEach(m=>m.amount=null);
-      refreshSort(id!=='stagger'&&id!=='growth'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)),false,id);
+      refreshSort(id!=='growth'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)),false,id);
     });
     $(id).addEventListener('change',commitSort);
     $(id).ondblclick=()=>{
@@ -1498,6 +1513,28 @@
   $('clearSpacing').onclick=()=>{
     settings.gap=settings.variation=0;
     commitSort();refreshSort(true);
+  };
+  function setStaggerSeed(value){
+    if(settings.staggerSeed===value)return;
+    if(state.showRange)showRange(false);
+    settings.staggerSeed=value;
+    refreshSort(false);
+  }
+  staggerSeed.oninput=()=>{
+    if(staggerSeed.value!==''&&staggerSeed.validity.valid)setStaggerSeed(staggerSeed.valueAsNumber);
+  };
+  staggerSeed.onchange=()=>{
+    setStaggerSeed(staggerSeed.value&&staggerSeed.validity.valid?staggerSeed.valueAsNumber:committedSort.staggerSeed);
+    staggerSeed.value=settings.staggerSeed;
+    commitSort();
+  };
+  staggerSeed.onkeydown=event=>{if(event.key==='Enter')staggerSeed.blur();};
+  $('shuffleStagger').onclick=()=>{
+    const max=Number(staggerSeed.max);
+    let seed=1+Math.floor(Math.random()*max);
+    if(seed===settings.staggerSeed)seed=seed%max+1;
+    setStaggerSeed(seed);
+    commitSort();
   };
   $('shuffleSort').onclick=()=>{
     settings.sortSeed++;

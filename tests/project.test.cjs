@@ -22,6 +22,20 @@ test('the example contains a matching pair of guided comparisons, Classic and an
   assert.ok(sources.every(s=>s.file===null));
 });
 
+test('column stagger defaults to the original pattern and saves independently per variation',async()=>{
+  const {current,variations,sources}=await unpackProject(example());
+  for(const edit of [current,...variations])assert.equal(edit.settings.staggerSeed,0);
+  current.settings.staggerSeed=999999;
+  variations[0].settings.staggerSeed=13;
+  const saved=await unpackProject(packProject(current,variations,sources));
+  assert.deepEqual(saved.current.settings,current.settings);
+  assert.deepEqual(saved.variations,variations);
+  for(const staggerSeed of [-1,1000000,1.5,'8',null]){
+    const invalid={...current,settings:{...current.settings,staggerSeed}};
+    assert.throws(()=>packProject(invalid,variations,sources));
+  }
+});
+
 test('binary projects retain originals, Unicode, masks, events, seeds and variations',async()=>{
   const {current,variations}=await unpackProject(example());
   const sources=['fixture-a.svg','fixture-b.svg'].map((filename,i)=>({

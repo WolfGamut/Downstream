@@ -326,7 +326,7 @@
     return ((paths[4*index]&127)<<8) | paths[4*index+1];
   }
   const METHOD_DEFAULTS = Object.freeze({
-    algorithm:'classic', weight:'light', gravityDirection:'down', cohesion:.6,
+    algorithm:'classic', staggerSeed:0, weight:'light', gravityDirection:'down', cohesion:.6,
     gravityBehavior:'settle', gravityPair:'rebuild', erosion:.56, viscosity:.67,
     attraction:'one', pullX:.5, pullY:.5, pullBX:.76, pullBY:.33,
     seedCount:46, growth:.75, crystalSeed:23,
@@ -1255,7 +1255,7 @@
     requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
       'focusX','focusY','glitchDensity',...GLITCH_FIELDS].every(key=>between(s[key])));
     requireValue(between(s.minLength,0,Math.round(s.length*100-1)/100) && (!s.minLength||!s.variation));
-    requireValue(s.lower < s.upper && between(s.length,.03,.8) && between(s.stagger,0,.65) &&
+    requireValue(s.lower < s.upper && between(s.length,.03,.8) && between(s.stagger,0,.65) && integer(s.staggerSeed,0,999999) &&
       integer(s.width,1,64) && integer(s.gap,0,48) && integer(s.sortSeed,0,0x7fffffff) &&
       between(s.duration,.5,20) && between(s.hold,0,10) && between(s.peakAt,.05,.95) &&
       between(s.linger,0,.9) && between(s.preRoll,0,.9) && between(s.focusSize,.05,1) &&
