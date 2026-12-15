@@ -468,6 +468,38 @@
     const phase=limit?t/limit:2*cubicEase(t,o.curve);
     return o.resemblance*smooth(clamp(phase));
   }
+  // Each brightness level occupies an interval in the target histogram.
+  // Its start/end ranks let flat areas fill gradually and keep low-contrast
+  // photos from changing color in a single step. Transparent pixels use
+  // the same neutral background as photo() in the renderer.
+  function reconstructionOrder(pixels) {
+    const count=new Uint32Array(256), n=pixels.length/4;
+    const order=new Uint8Array(256*4);
+    const background=255*(.13*.2126+.135*.7152+.15*.0722);
+    for(let i=0;i<pixels.length;i+=4){
+      const a=pixels[i+3]/255;
+      count[Math.round(brightness(pixels,i)*a+background*(1-a))]++;
+    }
+    let seen=0;
+    for(let k=255;k>=0;k--){
+      order[4*k]=Math.round(255*seen/n);
+      seen+=count[k];
+      order[4*k+1]=Math.round(255*seen/n);
+      order[4*k+3]=255;
+    }
+    return order;
+  }
+  // The first pass sorts A into B's shapes. The second pass replaces
+  // those colors in position, in the target's brightness order.
+  function reconstructionCurveTime(t,o) {
+    if(o.distortionTiming!=='custom')return t;
+    const {end}=distortionWindow(o.peakAt,o.linger);
+    return clamp((t-end)/(1-end));
+  }
+  function reconstructionColorPhase(t,o) {
+    const progress=cubicEase(reconstructionCurveTime(t,o),o.curve);
+    return o.distortionTiming==='custom'?progress:clamp(2*progress-1);
+  }
   function prepareReconstruction(pixels,guide,w,h,o) {
     if(!guide||guide.length!==pixels.length)throw new Error('Reconstruction needs a second image.');
     const mask=selection(pixels,w,h,o);
@@ -900,7 +932,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, reconstructionAmount, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, reconstructionAmount, reconstructionOrder, reconstructionCurveTime, reconstructionColorPhase, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

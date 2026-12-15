@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {prepareAnimatedSort,animatedAmount,prepareReconstruction,reconstructionAmount,EASING_PRESETS,buildSort,unpackProject,packProject,METHOD_DEFAULTS}=require('../engine.js');
+const {prepareAnimatedSort,animatedAmount,prepareReconstruction,reconstructionAmount,reconstructionColorPhase,reconstructionCurveTime,reconstructionOrder,EASING_PRESETS,buildSort,unpackProject,packProject,METHOD_DEFAULTS}=require('../engine.js');
 
 function photo(w,h,value){
   const pixels=new Uint8ClampedArray(w*h*4);
@@ -80,6 +80,39 @@ test('intermediate reconstruction reranks original pixels and is independent of 
   assert.deepEqual(positions(rank(0)),order);
   assert.deepEqual(positions(m).sort((x,y)=>x-y),order);
   assert.deepEqual(rank(.53,rank(.8)),m);
+});
+test('reconstruction hands off at the peak and resolves the target in both timing modes',()=>{
+  for(const curve of Object.values(EASING_PRESETS)){
+    for(const distortionTiming of ['linked','custom']){
+      const options={distortionTiming,curve,peakAt:.42,linger:.2,resemblance:.8};
+      assert.equal(reconstructionColorPhase(0,options),0);
+      let before=0;
+      for(let i=0;i<=100;i++){
+        const t=i/100;
+        const color=reconstructionColorPhase(t,options);
+        assert.ok(color>=before&&color<=1);
+        if(color>0)assert.equal(reconstructionAmount(t,options),options.resemblance);
+        before=color;
+      }
+      assert.equal(before,1);
+    }
+  }
+  const independent={distortionTiming:'custom',curve:EASING_PRESETS.linear,peakAt:.5,linger:.2};
+  assert.equal(reconstructionCurveTime(.55,independent),0);
+  assert.equal(reconstructionColorPhase(.60,independent),0);
+  assert.ok(Math.abs(reconstructionColorPhase(.80,independent)-.5)<1e-6);
+  assert.equal(reconstructionColorPhase(1,independent),1);
+});
+test('target tones change from bright to dark and distribute ties across their full rank interval',()=>{
+  const order=reconstructionOrder(photo(4,1,x=>[11,181,181,250][x]));
+  const interval=(table,k)=>Array.from(table.slice(4*k,4*k+2));
+  assert.deepEqual(interval(order,250),[0,64]);
+  assert.deepEqual(interval(order,181),[64,191]);
+  assert.deepEqual(interval(order,11),[191,255]);
+  const flat=reconstructionOrder(photo(9,3,()=>140));
+  assert.deepEqual(interval(flat,140),[0,255]);
+  const transparent=reconstructionOrder(photo(2,1,x=>x?[220,20,15,0]:[15,240,90,0]));
+  assert.deepEqual(interval(transparent,34),[0,255]);
 });
 test('crystal sites respond to detail, produce a range of arrival times and are repeatable',()=>{
   const w=173,h=205;

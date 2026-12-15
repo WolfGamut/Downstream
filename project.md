@@ -2,9 +2,9 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.5
+## Current build · Dev 0.5.1
 
-Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Switch variations to see Gravity, Crystallization and Reconstruction. The thumbnails use crops from your images. Each method exposes its own controls. The sample Gravity and Crystallization loops run in place. Reconstruction uses two images and waits for the outgoing colors to form the next image before the conveyor moves.
+Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Switch variations to see Gravity, Crystallization and Reconstruction. The thumbnails use crops from your images. Each method exposes its own controls. The sample Gravity and Crystallization loops run in place. Reconstruction uses two images. The outgoing pixels form the next image, then gain the destination colors in place, starting with the highlights. The example has zero linger for a continuous transition. Older projects retain their saved timing and use the new in-place finish.
 
 Gravity and Reconstruction recalculate the pixel order as the animation develops. Crystallization precomputes facets and growth times. The preview uses a maximum long edge of 960 px. Export computes every requested frame at output size, even if the preview cannot play at full speed.
 
@@ -21,7 +21,7 @@ Phase 2 is complete. The main timing controls from Phase 3, the incoming-edge ex
 ## The experience to protect
 
 - The photo fills the available space at its own aspect ratio. A recognizable part of the image should usually survive beside the streaks. The starting look uses the image's colors.
-- A single photo loops back to itself. A pair runs A → B → A. The outgoing image leaves through the bottom while the next one enters from above. The motion continues forward even as the image clears.
+- A single photo loops back to itself. A pair runs A → B → A. Classic, Gravity and Crystallization move the outgoing image down as the next one enters from above. Reconstruction holds the shapes in place as the colors resolve.
 - **Distortion** is the one-slider idea we chose as option C. At the low end a few short strands disturb a recognizable image. In the middle, features pull into long groups. At the high end almost the entire image can turn into streaks. Manual width, length, selection and timing choices stay under the artist's control.
 - Classic stays available as a reference. Every new method should respond to image content. Compare it against Classic with the same inputs, frame time, width and motion curve before promoting it.
 - Keep the interface gray with saturated orange, purple, blue and blue-green accents. Keep labels short. Show the image, transport, essential sort controls and timing first. Reveal specialist controls where they apply. Explain an empty selection and give a direct way to inspect it.
@@ -87,6 +87,11 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 - [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.5.1
+
+- Checked both directions of the in-place color change with linked and independent timing. Sampled pixel channels stayed between their peak and destination values and moved toward the destination through the color phase. Checked Compare, paint masks, an empty selection, tile matching, portrait input and scrubbing.
+- Rendered a six-second, 60 fps MP4 and compared 22 decoded frames with the preview, including both holds and both color changes.
 
 ## Verification for Dev 0.5
 

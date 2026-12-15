@@ -1,4 +1,4 @@
-# Downstream Dev 0.5
+# Downstream Dev 0.5.1
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -19,7 +19,7 @@ The four thumbnails use the same center crop and default method settings. Change
 
 - **Gravity** groups pixels with similar color along the chosen axis. Set **Heaviest** to highlights, shadows or saturated colors. **Distortion** changes how far groups can overtake each other. **Cohesion** controls how much similar material stays together. Set it to 0% to move individual pixels. **Protect edges** stops them at color boundaries. The gravity direction affects sorting inside the image. The conveyor still travels down.
 - **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
-- **Reconstruction** enables two images. Choose image B or keep the sample. The outgoing pixels rearrange by brightness to draw B, then B enters from above. Both roles swap on the return trip. **Resemblance** controls how closely to follow B. **Match within** limits where colors come from. Small tiles can leave visible seams. Use the whole image for the closest brightness match. With independent timing, **Linger** holds the assembled image before the conveyor starts. Selecting one image returns to Classic.
+- **Reconstruction** enables two images. Choose image B or keep the sample. The outgoing pixels rearrange by brightness to draw B. Those pixels then take on B’s colors in place, from highlights to shadows. Both roles swap on the return trip. **Resemblance** controls how closely to follow B. **Match within** limits where colors come from. Small tiles can leave visible seams. Use the whole image for the closest brightness match. With independent timing, **Peak time** places the reconstructed shape and **Color curve** controls how it gains its final colors. Leave **Linger** at 0% for continuous change. Raise it to hold the assembled shape before coloring begins. Selecting one image returns to Classic.
 
 At full strength, before spatial masks or effects, each completed sort uses the original eligible pixels once. Gravity and Reconstruction recalculate their ordering on each changing frame, so previews may skip frames on large edits. The exporter computes each frame at the requested output resolution. Crystallization uses an extra texture per image, Gravity caches the layer boundaries, and Reconstruction caches both source orders in memory. If the full-size job runs out of memory, choose a smaller size in Export video.
 
@@ -66,7 +66,7 @@ In Classic, brightness cutoffs and transparency split vertical runs independentl
 
 **Protect edges** splits streaks at changes in color or opacity before sorting. Raise it to detect finer edges. With two photos, choose **Detect edges in → Other image** to let B shape A's streaks and vice versa. The **Edges** region applies the finished effect only around outlines.
 
-**Region** controls where the result appears. Choose a circular focus, highlights, shadows, edges or paint a mask on the image. **Move mask with image** follows the conveyor and uses the same strokes on both photos. Use **Done** or Escape to finish painting.
+**Region** controls where the result appears. Choose a circular focus, highlights, shadows, edges or paint a mask on the image. **Move mask with image** follows the conveyor and uses the same strokes on both photos. In Reconstruction the mask stays fixed, and areas outside it still take on the destination’s colors. Use **Done** or Escape to finish painting.
 
 ## Timing
 
@@ -74,7 +74,7 @@ Travel time and hold are per image. **Edit curve** opens the Bézier editor. Dra
 
 **Distortion timing → Independent** separates distortion from the movement curve. **Peak time** places the strongest moment within each streak's duration. **Linger** holds it at full strength for a fraction of that duration. The orange interval on the timeline represents a column with an average delay. **Delay movement** allows sorting to start before travel, with a blue marker on the graph. All three controls use percentages of the transition and leave the clean holds intact.
 
-For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images always move down. Switching back to one image restores the earlier movement choice.
+For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images move down in Classic, Gravity and Crystallization. Reconstruction keeps both images in place. Switching back to one image restores the earlier movement choice.
 
 ## Experimental
 

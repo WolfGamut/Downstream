@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
+  const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, reconstructionOrder, reconstructionCurveTime, reconstructionColorPhase, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
@@ -34,7 +34,7 @@
     precision highp int;
     in vec2 uv;
     out vec4 color;
-    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB;
+    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB, toneOrder;
     uniform bool curved;
     uniform int method;
     uniform float growthDelay;
@@ -66,15 +66,12 @@
       vec2 b = texture(easeLut, vec2((lower+1.5)/${EASING_SAMPLES}.0,.5)).rg;
       return mix(dot(a,vec2(65280.0,255.0)),dot(b,vec2(65280.0,255.0)),fract(position))/65535.0;
     }
-    // The incoming photograph replaces the reconstruction only after the
-    // selected peak. The outgoing colors remain assembled as they leave.
-    float reconstructionTravel(float t){
-      if(!independent)return clamp((easedProgress(t)-.5)*2.0,0.0,1.0);
+    float colorPhase(float t){
+      if(!independent)return clamp(2.0*easedProgress(t)-1.0,0.0,1.0);
       return easedProgress(clamp((t-peakWindow.y)/(1.0-peakWindow.y),0.0,1.0));
     }
     float travelAt(float t) {
-      if(inPlace)return 0.0;
-      if(method==3)return reconstructionTravel(t);
+      if(inPlace||method==3)return 0.0;
       if(independent)t=clamp((t-movementDelay)/(1.0-movementDelay),0.0,1.0);
       return easedProgress(t);
     }
@@ -117,8 +114,26 @@
     vec4 features(vec2 coord,bool arriving) {
       return arriving?texture(fieldB,coord):texture(fieldA,coord);
     }
+    // Every incoming pixel is read at its final address. Bright details
+    // settle first. A fixed order within ties prevents flat areas from
+    // popping in unison or changing pattern while scrubbing.
+    vec3 resolveColors(vec2 q,vec3 outgoing,float phase){
+      if(phase<=0.0)return outgoing;
+      vec3 target=photo(q,true);
+      if(phase>=1.0)return target;
+      int level=int(floor(dot(target*255.0,lumaWeights)+.5));
+      vec2 bounds=texelFetch(toneOrder,ivec2(level,0),0).rg;
+      uvec2 pixel=uvec2(q*size);
+      uint key=(pixel.x*1597334677u)^(pixel.y*3812015801u);
+      key=(key^(key>>16u))*2246822507u;
+      float tie=float(key^(key>>13u))/4294967296.0;
+      float rank=mix(bounds.x,bounds.y,tie);
+      float start=.68*rank;
+      return mix(outgoing,target,smoothstep(start,start+.32,phase));
+    }
     // Follow both tiles, without band delays, to get an uninterrupted profile.
     vec3 conveyor(vec2 q,float p) {
+      if(method==3)return resolveColors(q,photo(q,false),colorPhase(progress));
       return photo(vec2(q.x,fract(q.y-p)),q.y<p);
     }
     float region(vec2 coord,float p) {
@@ -170,8 +185,15 @@
       if(!curved && sortGap>0.0 && coordinate.x*size.x >= left+sortWidth) p=phase;
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
+      if(method==3){
+        vec4 bytes=floor(texture(mapA,coordinate)*255.0+.5);
+        vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
+        // Excluded addresses are identity entries. They still reach the
+        // exact destination color along with the rest of the photograph.
+        return resolveColors(coordinate,photo(source,false),colorPhase(p));
+      }
       float localPhase=p;
-      p = (independent||method==3) ? travelAt(p) : easedProgress(p);
+      p = independent ? travelAt(p) : easedProgress(p);
       float envelope;
       if(independent){
         envelope=smoothstep(0.0,peakWindow.x,localPhase)*(1.0-smoothstep(peakWindow.y,1.0,localPhase));
@@ -184,23 +206,19 @@
       vec2 localUV = vec2(coordinate.x, clamp(localY, 0.5/size.y, 1.0-0.5/size.y));
       vec2 lane=laneUV(localUV,arriving);
       vec4 encoded = arriving ? texture(mapB, lane) : texture(mapA, lane);
-      if(method>0){
+      if(method==1||method==2){
         if(encoded.r<.5 || strength<=0.0)return photo(localUV,arriving);
         vec4 bytes=floor(encoded*255.0+.5);
         vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
         float amount=strength*envelope;
         if(method==1)return photo(source,arriving);
-        if(method==2){
-          vec2 front=arriving?texture(pathB,localUV).rg:texture(pathA,localUV).rg;
-          float arrival=dot(front,vec2(65280.0,255.0))/65535.0;
-          float delay=.93*growthDelay*arrival;
-          float span=1.0-.93*growthDelay;
-          float t=smoothstep(delay,delay+span,amount);
-          // Grow out from each nucleus without sampling through another cell.
-          return mix(photo(localUV,arriving),photo(source,arriving),t);
-        }
-        // The map already matches the current frame's target ranks.
-        return arriving?photo(localUV,true):photo(source,false);
+        vec2 front=arriving?texture(pathB,localUV).rg:texture(pathA,localUV).rg;
+        float arrival=dot(front,vec2(65280.0,255.0))/65535.0;
+        float delay=.93*growthDelay*arrival;
+        float span=1.0-.93*growthDelay;
+        float t=smoothstep(delay,delay+span,amount);
+        // Grow out from each nucleus without sampling through another cell.
+        return mix(photo(localUV,arriving),photo(source,arriving),t);
       }
       float sortedY = (encoded.r*255.0*256.0 + encoded.g*255.0)/65535.0;
       sortedY = (sortedY*(size.y-1.0)+0.5)/size.y;
@@ -459,7 +477,7 @@
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
+  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB','toneOrder'];
   const flags=['classicEase','showRange','bypass','inPlace','independent','curved'];
   const uniforms = Object.fromEntries([...samplers,'method','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
@@ -521,11 +539,14 @@
     cancelPreviewMaps();
     setSize();
     resizeMask();
-    state.frames.forEach(frame=>{gl.deleteTexture(frame.texture);gl.deleteTexture(frame.field);});
+    state.frames.forEach(frame=>{
+      gl.deleteTexture(frame.texture);gl.deleteTexture(frame.field);gl.deleteTexture(frame.order);
+    });
     state.frames=state.images.map(source=>{
       const data=fitImage(source);
       const field=buildFeatures(data.data,canvas.width,canvas.height);
-      return {data,texture:texture(data.data,canvas.width,canvas.height),field:texture(field,canvas.width,canvas.height)};
+      return {data,texture:texture(data.data,canvas.width,canvas.height),field:texture(field,canvas.width,canvas.height),
+        order:texture(reconstructionOrder(data.data),256,1)};
     });
     rebuildMaps();
     methodThumbnails();
@@ -606,9 +627,10 @@
   }
   const inPlace=()=>!state.two&&settings.movement==='still';
   const independent=()=>settings.distortionTiming==='custom';
-  const motionDelay=()=>independent()&&!inPlace()?(settings.algorithm==='reconstruct'?
-    distortionWindow(settings.peakAt,settings.linger).end:settings.preRoll):0;
-  const moveTime=t=>inPlace()?0:clamp((t-motionDelay())/(1-motionDelay()));
+  const reconstructing=()=>settings.algorithm==='reconstruct';
+  const stationary=()=>inPlace()||reconstructing();
+  const motionDelay=()=>independent()&&!stationary()?settings.preRoll:0;
+  const moveTime=t=>stationary()?0:clamp((t-motionDelay())/(1-motionDelay()));
   const staggerAmount=()=>settings.algorithm==='classic'?settings.stagger*(settings.progressive?settings.strength:1):0;
   function total(){return (settings.duration+settings.hold)*(state.two?2:1);}
   function uploadRanks(entry,amount,data){
@@ -642,7 +664,7 @@
     gl.uniform1f(uniforms.growthDelay,settings.growth);
     gl.uniform1i(uniforms.curved,Number(classic&&!!ma.path));
     gl.uniform1f(uniforms.contourAmount,settings.contour);
-    [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort]
+    [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort,b.order]
       .forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,ma.algorithm==='reconstruct'?1:settings.strength);
@@ -731,7 +753,8 @@
     $('currentTime').textContent=state.time.toFixed(2);
     const a=frame.outgoing?'B':'A',b=frame.incoming?'B':'A';
     $('stageLabel').textContent=`${a} → ${b}`;
-    $('phaseLabel').textContent=state.picking!==null?'Pick color · '+(state.picking?'B':'A'):state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:inPlace()?'In place':'Travel';
+    $('phaseLabel').textContent=state.picking!==null?'Pick color · '+(state.picking?'B':'A'):state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:reconstructing()?
+      (reconstructionColorPhase(frame.progress,settings)>0?'Color':'Shape'):inPlace()?'In place':'Travel';
     updateCurvePlayhead(frame.progress);
     updateEventPlayhead(frame.progress);
   }
@@ -906,18 +929,22 @@
   function updateEnvelope(){
     $('movementField').hidden=state.two;
     $('movement').value=settings.movement;
-    $('durationLabel').textContent=inPlace()?'Sort time':settings.algorithm==='reconstruct'?'Transition time':'Travel time';
+    $('durationLabel').textContent=inPlace()?'Sort time':reconstructing()?'Transition time':'Travel time';
+    $('curveLabel').textContent=reconstructing()?(independent()?'Color curve':'Transition curve'):'Motion curve';
+    $('easing').setAttribute('aria-label',$('curveLabel').textContent+' preset');
     $('duration').setAttribute('aria-label',$('durationLabel').textContent+' in seconds');
     $('timingEditor').hidden=!independent();
     $('distortionTiming').value=settings.distortionTiming;
-    $('distortionTiming').options[0].textContent=inPlace()?'Use curve':'Follow motion';
-    $('preRoll').closest('label').hidden=inPlace()||settings.algorithm==='reconstruct';
+    $('distortionTiming').options[0].textContent=stationary()?'Use curve':'Follow motion';
+    $('preRoll').closest('label').hidden=stationary();
+    $('compare').title=reconstructing()?'Hold for the color change without sorting or effects':'Hold for motion without sorting or effects';
+    $('envelopeGraph').setAttribute('aria-label',reconstructing()?'Reconstruction and color change':'Distortion over one streak’s duration');
     $('editCurve').hidden=$('easing').closest('label').hidden=inPlace()&&independent();
-    $('followField').hidden=inPlace()||!usesPaint();
+    $('followField').hidden=stationary()||!usesPaint();
     const window=distortionWindow(settings.peakAt,settings.linger);
     const points=Array.from({length:161},(_,i)=>{
       const t=i/160;
-      const level=settings.algorithm==='reconstruct'&&t>=window.start?1:distortionAt(t,window);
+      const level=reconstructing()&&t>window.end?1-reconstructionColorPhase(t,settings):distortionAt(t,window);
       return (10+t*260)+' '+(60-level*50);
     });
     $('envelopePath').setAttribute('d','M'+points.join('L'));
@@ -948,7 +975,7 @@
   function updateCurvePlayhead(progress) {
     const t=clamp((progress-staggerAmount()*.5)/(1-staggerAmount()));
     if(independent())$('envelopePlayhead').setAttribute('d','M'+(10+t*260)+' 6V62');
-    const travel=inPlace() ? t : moveTime(t);
+    const travel=reconstructing()?reconstructionCurveTime(t,settings):inPlace()?t:moveTime(t);
     const [x,y]=curvePoint(travel,cubicEase(travel,settings.curve));
     $('curvePosition').setAttribute('cx',x);$('curvePosition').setAttribute('cy',y);
     $('curvePlayhead').setAttribute('d',`M${x} 174V${y}`);
@@ -981,7 +1008,9 @@
     if(state.easingTexture)gl.deleteTexture(state.easingTexture);
     state.easingTexture=texture(buildEasingLut(settings.curve),EASING_SAMPLES,1);
     if(state.peak)state.time=peakTime();
-    updateCurveEditor(skipInput);scheduleThumbnails();render();
+    updateCurveEditor(skipInput);
+    if(reconstructing()&&independent())updateEnvelope();
+    scheduleThumbnails();render();
   }
   function setCurvePoint(index,x,y) {
     settings.curve[index*2]=Math.round(clamp(x)*1000)/1000;
@@ -1532,9 +1561,8 @@
     render();
   };
   function paintOffset(){
-    if(!settings.followPhoto||inPlace())return 0;
+    if(!settings.followPhoto||stationary())return 0;
     const t=timeline(state.time,settings.duration,settings.hold,state.two).progress;
-    if(settings.algorithm==='reconstruct'&&!independent())return clamp(2*cubicEase(t,settings.curve)-1);
     return cubicEase(moveTime(t),settings.curve);
   }
   function positionPaint(){
@@ -1553,7 +1581,7 @@
     point.y-=paintOffset();
     if(point.y<0)point.y+=1;
     // Split a stroke crossing the seam so it cannot draw through the whole image.
-    if(previous&&settings.followPhoto&&Math.abs(point.y-previous.y)>.5)point.lift=true;
+    if(previous&&settings.followPhoto&&!stationary()&&Math.abs(point.y-previous.y)>.5)point.lift=true;
     paintLine(stroke,point.lift?null:previous,point);stroke.points.push(point);
     uploadMask();render();
   }
@@ -1566,7 +1594,7 @@
     const radial=settings.scope==='inside'||settings.scope==='outside';
     const painting=usesPaint();
     $('focusSettings').hidden=painting||(overlay.hidden&&!radial);
-    $('followField').hidden=!painting||inPlace();
+    $('followField').hidden=!painting||stationary();
     $('maskTools').hidden=!painting;
     $('editMask').textContent=overlay.hidden?'Edit':'Done';
     $('editMask').setAttribute('aria-pressed',String(!overlay.hidden));
@@ -2017,7 +2045,10 @@
         $('exportStatus').textContent=`Preparing image ${i?'B':'A'}…`;
         await pauseTask(0);
         const data=fitImage(state.images[i],config.width,config.height);
-        const image=texture(data.data,config.width,config.height);job.textures.push(image);frames.push({texture:image,field:job.previous.frames[i].field});
+        const image=texture(data.data,config.width,config.height);job.textures.push(image);
+        const order=options.algorithm==='reconstruct'?texture(reconstructionOrder(data.data),256,1):job.previous.frames[i].order;
+        if(options.algorithm==='reconstruct')job.textures.push(order);
+        frames.push({texture:image,field:job.previous.frames[i].field,order});
         const guide=useOtherEdges()?fitImage(state.images[1-i],config.width,config.height).data:undefined;
         const {map,paths,worker,amount}=await buildExportMap(job,data,config,options,guide);
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
