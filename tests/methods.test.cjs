@@ -102,6 +102,17 @@ test('reconstruction is deterministic across workers, seeks and direction change
   }
   assert.throws(()=>prepareReconstruction(a,null,w,h,o),/second image/);
 });
+test('color mode and both color sliders leave pixel matches and trajectories intact',()=>{
+  const w=61,h=47;
+  const a=photo(w,h,(x,y)=>[220-x,2*y,x+y,255]);
+  const b=photo(w,h,(x,y)=>[y,x+y,190+2*y,255]);
+  const rank=prepareReconstruction(a,b,w,h,{colorMode:'original'});
+  for(const colorSpread of [0,1])for(const colorBlending of [0,1]){
+    const migration=prepareReconstruction(a,b,w,h,{colorMode:'migration',colorSpread,colorBlending});
+    assert.deepEqual(migration.paths,rank.paths);
+    for(const t of [0,.13,.5,.84,1])assert.deepEqual(migration(t),rank(t));
+  }
+});
 test('reconstruction protects transparency in both photos, including an empty selection',()=>{
   const w=19,h=23;
   const a=photo(w,h,(x,y)=>x%4===0?null:255-10*y);
@@ -185,6 +196,24 @@ test('all new peak maps are bijections, including transparent and excluded color
     }
   }
 });
+test('old Reconstruction edits keep the original blend while new edits use migration',async()=>{
+  const load=name=>unpackProject(new Blob([fs.readFileSync(path.join(__dirname,'../examples/'+name+'.downstream'))]));
+  const previous=await load('Reconstruction');
+  for(const {settings} of [previous.current,...previous.variations]){
+    assert.equal(settings.colorMode,'original');
+    assert.equal(settings.colorSpread,METHOD_DEFAULTS.colorSpread);
+    assert.equal(settings.colorBlending,METHOD_DEFAULTS.colorBlending);
+  }
+  const {current,variations,sources}=await load('Color migration');
+  assert.equal(METHOD_DEFAULTS.colorMode,'migration');
+  const {settings}=current;
+  for(const key of ['colorMode','colorSpread','colorBlending'])assert.equal(settings[key],METHOD_DEFAULTS[key]);
+  assert.equal(variations[1].settings.colorMode,'original');
+  assert.equal(variations[2].settings.colorBlending,0);
+  const reopened=await unpackProject(packProject(current,variations,sources));
+  assert.deepEqual(reopened.current,current);
+  assert.deepEqual(reopened.variations,variations);
+});
 test('0.4 projects get classic defaults and new algorithm settings survive a round trip',async()=>{
   const bytes=fs.readFileSync(path.join(__dirname,'../examples/Contours.downstream'));
   const {current,sources,variations}=await unpackProject(new Blob([bytes]));
@@ -196,7 +225,8 @@ test('0.4 projects get classic defaults and new algorithm settings survive a rou
   Object.assign(variations[1].settings,{algorithm:'crystal',seedCount:70,growth:.46,crystalSeed:250});
   const result=await unpackProject(packProject(current,variations,sources));
   assert.deepEqual(result.current,current);assert.deepEqual(result.variations,variations);
-  for(const bad of [{algorithm:'bad'},{seedCount:500},{gravityDirection:'other'},{stretch:-1},{strandWidth:0},{binding:2},{flowDirection:'north'},{proximity:1.5}]){
+  for(const bad of [{algorithm:'bad'},{seedCount:500},{gravityDirection:'other'},{stretch:-1},{strandWidth:0},{binding:2},{flowDirection:'north'},{proximity:1.5},
+    {colorMode:'noise'},{colorBlending:1.01},{colorSpread:-.2},{colorBlending:'0'},{colorSpread:NaN}]){
     assert.throws(()=>packProject({...current,settings:{...current.settings,...bad}},variations,sources));
   }
 });

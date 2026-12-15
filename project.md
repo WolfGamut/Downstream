@@ -2,11 +2,13 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.6.0
+## Current build · Dev 0.6.1
 
-Open [Reconstruction.downstream](examples/Reconstruction.downstream) in **Project → Open project**. Click **Render preview** to play the six-second loop. Compare the short vertical strands, horizontal bands and long fine strands in the Project menu. [Three methods.downstream](<examples/Three methods.downstream>) also includes Gravity and Crystallization.
+Open [Color migration.downstream](<examples/Color migration.downstream>) in **Project → Open project**. Click **Render preview** to play the six-second loop. Use **Color → Original** to compare with the previous blend. The sample includes Migration, Original, Sharp exchange and Horizontal wash. [Reconstruction.downstream](examples/Reconstruction.downstream) retains the original colors. [Three methods.downstream](<examples/Three methods.downstream>) also includes Gravity and Crystallization.
 
 Reconstruction matches the outgoing and incoming pixels once per leg using brightness, color, local contrast and distance. The matches move along both axes. Bright and dark pixels sort into strands along the chosen direction while the incoming colors take over. Each frame packs the pairs into the available spaces. This preserves the pixel count, though nearby paths can exchange places. Matching uses image features and can split a subject across several similar regions.
+
+Migration spreads color through neighboring strands. A fixed pattern follows sort width and direction, and the distance between matched pixels influences timing. Longer trips favor an earlier, shorter exchange. Color spread staggers arrivals and Color blending controls their softness. Zero blending switches directly between the two matched colors. These controls work in the shader, so they leave the movement maps intact. Edits saved before 0.6.1 use Original when reopened.
 
 The live preview fits within 960 px. The optional playback cache stores both legs in memory at about 24 fps and reuses the clean holds. It scales the stored frames to fit 160 MiB. Export builds new maps for the requested size. Older projects keep their images and timing. Old match sizes map to Locality. The previous Resemblance control has no equivalent. Use the 0.5.1 backup to reproduce the old look.
 
@@ -90,6 +92,12 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 - [x] Render a cached Reconstruction loop for continuous playback and scrubbing. Clear cached frames when the image, mask or settings change.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.6.1
+
+- The two 60 fps sample exports use identical motion. Across the 2.5-second sunset transition, the frame-average red minus blue value moved from 10% to 90% of its total change in 1.40 s with Migration and 0.38 s with Original. The return took 1.42 s and 0.43 s respectively. These timings describe this sample only.
+- Checked the browser renderer with black and white inputs in four directions. Zero blending produced only black or white across the sampled live frames. Checked undo, redo, independent timing, cached playback, scrubbing, project round trips and both clean endpoints.
+- Compared 22 decoded MP4 frames against the live preview. Checked that Original matched ten reference frames from 0.6.0 exactly.
 
 ## Verification for Dev 0.6
 

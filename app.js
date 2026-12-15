@@ -38,6 +38,8 @@
     uniform bool curved;
     uniform int method;
     uniform float growthDelay;
+    uniform vec2 strandDirection;
+    uniform float strandWidth, colorSpread, colorBlending;
     uniform float contourAmount;
     uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent;
     uniform vec2 peakWindow;
@@ -50,11 +52,13 @@
     uniform float freezeAmount, timeDisplace, bendAmount, blockDamage, feedbackAmount, blockSize, freezeLength;
     uniform float meltAmount, reliefAmount, vortexAmount, glassAmount, weaveAmount, printAmount;
     uniform vec4 timedEvents[${MAX_EVENTS}];
-    float random(float n) {
-      uint x = uint(n) * 1597334677u ^ uint(glitchSeed) * 3812015801u;
+    float hashValue(uint x) {
       x = (x ^ (x >> 16u)) * 2246822507u;
       x = (x ^ (x >> 13u)) * 3266489909u;
       return float(x ^ (x >> 16u)) / 4294967296.0;
+    }
+    float random(float n) {
+      return hashValue(uint(n)*1597334677u ^ uint(glitchSeed)*3812015801u);
     }
     float easedProgress(float t) {
       if (t <= 0.0) return 0.0;
@@ -150,6 +154,47 @@
       vec4 path=arriving?texture(pathB,q):texture(pathA,q);
       return vec2(pathColumn(path.ba),q.y);
     }
+    // The turn at the end of each run lets a color front fan out from a
+    // short segment without a hard seam where the next strand starts.
+    float strandPhase(float lane){
+      return hashValue(uint(lane+2.0)*1597334677u ^ 3812015801u);
+    }
+    float strandFront(float phase){
+      float u=fract(phase);
+      return min(u/.78,(1.0-u)/.22);
+    }
+    // Give each group its own run length. Use the same front on both
+    // sides of a boundary so adjacent groups influence one another.
+    float strandArrival(float lane,float depth){
+      float rate=1.08+1.32*strandPhase(lane+36217.0);
+      return strandFront(depth*rate+strandPhase(lane));
+    }
+    float migration(vec2 q,vec2 source,vec2 target,float p,float t){
+      // Keep independent timing's still interval. Let the motion curve
+      // influence color without compressing all the changes into its peak.
+      float clock=p;
+      if(independent){
+        clock=.5*min(p/peakWindow.x,1.0)+.5*max((p-peakWindow.y)/(1.0-peakWindow.y),0.0);
+      }
+      clock=mix(clock,t,.28);
+      vec2 across=abs(strandDirection.yx);
+      float column=floor(dot(q*size,across));
+      float lane=floor(column/strandWidth);
+      float travel=smoothstep(.005,.32,length(target-source));
+      // Follow a portion of the pair's actual path. Long trips pick up
+      // color earlier. Fine strands inside a band share its overall timing.
+      float depth=.5+dot(mix(q,(source+target)*.5,.19),strandDirection);
+      depth+=(strandPhase(column+19753.0)-.5)*.038;
+      float front=strandArrival(lane,depth);
+      float neighbors=.5*(strandArrival(lane-1.0,depth)+strandArrival(lane+1.0,depth));
+      front=mix(front,neighbors,.15);
+      // Stay inside the leg even for a sharp exchange at maximum spread.
+      float shift=front*(1.0-front)*.54*(.5-travel);
+      float center=mix(.5,.01+.98*(front+shift),colorSpread);
+      float width=colorBlending*mix(.57,.23,travel);
+      if(width==0.0)return step(center,clock);
+      return smoothstep(max(0.0,center-width),min(1.0,center+width),clock);
+    }
     // A plain sort path is also the base under the spatial mask.
     vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
@@ -179,6 +224,10 @@
         vec2 target=(mod(pair.rb,64.0)*256.0+pair.ga+.5)/size;
         vec3 a=photo(source,false),b=photo(target,true);
         float t=pairTime(p);
+        if(colorSpread>=0.0){
+          if(bytes.r<128.0)return mix(a,b,t);
+          return mix(a,b,migration(coordinate,source,target,p,t));
+        }
         float start=.12+.45*(1.0-dot(b,lumaWeights));
         return mix(a,b,smoothstep(start,start+.31,t));
       }
@@ -470,7 +519,7 @@
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
   const flags=['classicEase','showRange','bypass','inPlace','independent','curved'];
-  const uniforms = Object.fromEntries([...samplers,'method','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
+  const uniforms = Object.fromEntries([...samplers,'method','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
 
@@ -635,6 +684,7 @@
     gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,canvas.width,canvas.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
     entry.amount=amount;
   }
+  const strandDirections={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
   function drawFrame(frame,fx,thumbnail=false) {
     if(previewCache)previewCache.last=null;
     const preview=!thumbnail&&!state.export&&!buildingPreview;
@@ -659,6 +709,12 @@
       }
     }
     gl.uniform1i(uniforms.method,METHODS.indexOf(ma.algorithm));
+    if(ma.algorithm==='reconstruct'){
+      gl.uniform2f(uniforms.strandDirection,...strandDirections[settings.flowDirection]);
+      gl.uniform1f(uniforms.strandWidth,settings.strandWidth);
+      gl.uniform1f(uniforms.colorSpread,settings.colorMode==='original'?-1:settings.colorSpread);
+      gl.uniform1f(uniforms.colorBlending,settings.colorBlending);
+    }
     gl.uniform1f(uniforms.growthDelay,settings.growth);
     gl.uniform1i(uniforms.curved,Number(classic&&!!ma.path));
     gl.uniform1f(uniforms.contourAmount,settings.contour);
@@ -1144,7 +1200,8 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity'];
+  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending'];
+  const colorFields=['colorMode','colorSpread','colorBlending'];
   const pixelsField=id=>id==='width'||id==='gap'||id==='strandWidth';
   const wholeField=id=>pixelsField(id)||id==='seedCount';
   const sortHistory=[],sortFuture=[];
@@ -1166,9 +1223,10 @@
     if(!from.length)return;
     if(state.showRange)showRange(false);
     to.push(committedSort);committedSort=from.pop();
+    const remap=Object.keys(committedSort).some(key=>!colorFields.includes(key)&&settings[key]!==committedSort[key]);
     Object.assign(settings,committedSort);
     if(settings.algorithm==='reconstruct'&&!state.two)setMode(true,true);
-    updateHistory();refreshSort(true);
+    updateHistory();refreshSort(remap);
   }
   $('undoSort').onclick=()=>restoreSort(sortHistory,sortFuture);
   $('redoSort').onclick=()=>restoreSort(sortFuture,sortHistory);
@@ -1185,6 +1243,8 @@
     stretch:'Spread bright and dark pixels along the strand direction.',
     binding:'Move neighboring strands together and give nearby colors similar paths.',
     proximity:'Higher values prefer nearby destinations over distant color matches.',
+    colorSpread:'Higher values spread the arrival of color over more of the transition.',
+    colorBlending:'At 0% each pixel keeps one of the two photo colors. Raise it to soften the change.',
     strength:'How far pixels move toward their sorted positions. Stagger controls motion separately.',
     length:'Maximum length of a sorted run as a percentage of the image height.',
     width:'Columns that sort and travel together. 1 px is one column at any output size.',
@@ -1264,6 +1324,8 @@
     for(const id of ['length','width','stagger','contour'])$(id).closest('label').hidden=!classic;
     $('strength').closest('.slider-field').hidden=method==='reconstruct';
     $('flowDirection').value=settings.flowDirection;
+    $('colorMode').value=settings.colorMode;
+    $('migrationOptions').hidden=settings.colorMode!=='migration';
     $('gravityOptions').hidden=method!=='gravity';
     $('crystalOptions').hidden=method!=='crystal';
     $('reconstructOptions').hidden=method!=='reconstruct';
@@ -1330,7 +1392,7 @@
     updateSortNotice();
     if(!state.frames.length||restoring)return;
     if(!state.showRange)inspectSort();
-    if(remap)scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
+    if(remap&&!colorFields.includes(field))scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
     else scheduleThumbnails();
     render();
   }
@@ -1341,7 +1403,7 @@
       if(id==='length')settings.minLength=Math.min(settings.minLength,(Number($(id).value)-1)/100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&(['stagger','contour','cohesion','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
+      if(state.showRange&&(colorFields.includes(id)||['stagger','contour','cohesion','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
       refreshSort(id!=='stagger'&&id!=='growth'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)),false,id);
     });
     $(id).addEventListener('change',commitSort);
@@ -1351,11 +1413,11 @@
       commitSort();refreshSort(true,false,id);
     };
   }
-  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection']){
+  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection','colorMode']){
     $(id).onchange=()=>{
       settings[id==='sortKey'?'key':id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
       if(id==='targetColor')settings.useColor=true;
-      if(state.showRange&&['sortKey','descending','mirror','weight','gravityDirection','flowDirection'].includes(id))showRange(false);
+      if(state.showRange&&['sortKey','descending','mirror','weight','gravityDirection','flowDirection','colorMode'].includes(id))showRange(false);
       commitSort();refreshSort(true,false,id);
     };
   }

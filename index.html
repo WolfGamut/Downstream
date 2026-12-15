@@ -104,6 +104,11 @@
           <label class="slider-field"><span>Cohesion <output id="bindingValue"></output></span><input id="binding" aria-label="Cohesion" type="range" min="0" max="100" value="72"></label>
           <label class="slider-field"><span>Locality <output id="proximityValue"></output></span><input id="proximity" aria-label="Locality" type="range" min="0" max="100" value="38"></label>
           <label class="select-field" title="Direction of the brightest strands">Direction<select id="flowDirection"><option value="down">Down</option><option value="up">Up</option><option value="left">Left</option><option value="right">Right</option></select></label>
+          <label class="select-field">Color<select id="colorMode" title="Migration spreads color through strands. Original changes highlights first."><option value="migration">Migration</option><option value="original">Original</option></select></label>
+          <div id="migrationOptions">
+            <label class="slider-field"><span>Color spread <output id="colorSpreadValue"></output></span><input id="colorSpread" aria-label="Color spread" type="range" min="0" max="100" value="92"></label>
+            <label class="slider-field"><span>Color blending <output id="colorBlendingValue"></output></span><input id="colorBlending" aria-label="Color blending" type="range" min="0" max="100" value="32"></label>
+          </div>
           <button id="renderPreview" type="button" class="button quiet" title="Render a local loop for playback and scrubbing">Render preview</button>
           <p id="previewInfo" class="help" role="status" hidden></p>
         </div>

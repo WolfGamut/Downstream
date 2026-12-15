@@ -1,4 +1,4 @@
-# Downstream Dev 0.6.0
+# Downstream Dev 0.6.1
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -19,11 +19,11 @@ The four thumbnails use the same center crop and default method settings. Change
 
 - **Gravity** groups pixels with similar color along the chosen axis. Set **Heaviest** to highlights, shadows or saturated colors. **Distortion** changes how far groups can overtake each other. **Cohesion** controls how much similar material stays together. Set it to 0% to move individual pixels. **Protect edges** stops them at color boundaries. The gravity direction affects sorting inside the image. The conveyor still travels down.
 - **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
-- **Reconstruction** pairs pixels across two images by color, brightness, nearby detail and position. Each pair moves toward its destination while its colors change. The brightest destination colors arrive first. Selecting one image returns to Classic.
+- **Reconstruction** pairs pixels across two images by color, brightness, nearby detail and position. Each pair moves toward its destination while its colors change. New edits use Migration to introduce the destination colors along the strands. Selecting one image returns to Classic.
 
 ### Try Reconstruction
 
-Open [Reconstruction.downstream](examples/Reconstruction.downstream) with **Project → Open project** and click **Render preview**. Try the horizontal bands and long fine strands in the Project menu. To use your photos, replace A and B. For a single-photo loop in this method, load the same photo into both slots.
+Open [Color migration.downstream](<examples/Color migration.downstream>) with **Project → Open project** and click **Render preview**. Switch **Color** between **Migration** and **Original** at the same point in the loop to compare. The project also includes **Sharp exchange** and **Horizontal wash**. [Reconstruction.downstream](examples/Reconstruction.downstream) keeps the original color treatment. To use your photos, replace A and B. For a single-photo loop in this method, load the same photo into both slots.
 
 | Control | What changes |
 | --- | --- |
@@ -32,8 +32,13 @@ Open [Reconstruction.downstream](examples/Reconstruction.downstream) with **Proj
 | Cohesion | How closely neighboring strands move together. Higher settings favor nearby matches and smoother changes across strands. |
 | Locality | Low values favor color matches across the image. High values keep more detail near its original location. |
 | Direction | Sends highlights down, up, left or right as the pairs travel. |
+| Color | Migration brings color along the strands. Original changes the brightest destinations first. Both use the same pixel matches and motion. |
+| Color spread | At 0% all strands center their change at the same time. Raise it to let strands start and finish at different times. |
+| Color blending | At 0% each moving pixel uses either its source or destination color. Raise it for softer transitions. This applies before masks, effects and video encoding. |
 
-**Transition curve** controls the whole trip. With independent timing, **Peak time** places the strongest stretch, **Linger** holds that frame and **Arrival curve** controls the rest of the trip. Keep Linger at 0% for continuous motion. Use **Compare** to see a simple blend of both photos. Older projects keep their timing and selection, but Reconstruction looks different. Previous tile sizes map to Locality and the old Resemblance value is retired.
+Migration uses the sort direction and width. Adjacent strands influence the timing of the change. Long trips tend to pick up color earlier. Short trips blend more slowly. The two color sliders only appear in Migration. Changing color settings clears the playback cache and preserves the motion.
+
+**Transition curve** controls the whole trip. With independent timing, **Peak time** places the strongest stretch, **Linger** holds that frame and **Arrival curve** controls the rest of the trip. Keep Linger at 0% for continuous motion. Use **Compare** to see a simple blend of both photos. Reconstruction edits saved in 0.6.0 open with Original. Earlier tile sizes map to Locality and the old Resemblance value is retired.
 
 **Render preview** builds both legs locally at about 24 fps and starts playback. Scrub to review, then choose **Clear preview** to return to live rendering. Edits discard the cache. The cached frames use up to 160 MiB and scale down for longer loops. **Save frame** uses the live preview resolution and **Export video** recalculates each frame at the requested size. Cached frames stay out of project files.
 

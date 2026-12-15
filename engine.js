@@ -328,7 +328,8 @@
   const METHOD_DEFAULTS = Object.freeze({
     algorithm:'classic', weight:'light', gravityDirection:'down', cohesion:.6,
     seedCount:46, growth:.75, crystalSeed:23,
-    strandWidth:3, stretch:.42, binding:.72, proximity:.38, flowDirection:'down'
+    strandWidth:3, stretch:.42, binding:.72, proximity:.38, flowDirection:'down',
+    colorMode:'migration', colorSpread:.92, colorBlending:.32
   });
   const METHODS = ['classic','gravity','crystal','reconstruct'];
   // Extra methods encode one source address per destination. RG and BA
@@ -1016,7 +1017,8 @@
       ['down','up','left','right'].includes(s.gravityDirection) && between(s.cohesion) &&
       integer(s.seedCount,3,240) && integer(s.crystalSeed,1,999999) && between(s.growth) &&
       integer(s.strandWidth,1,64)&&between(s.stretch)&&between(s.binding)&&between(s.proximity)&&
-      ['down','up','left','right'].includes(s.flowDirection));
+      ['down','up','left','right'].includes(s.flowDirection)&&
+      ['migration','original'].includes(s.colorMode)&&between(s.colorSpread)&&between(s.colorBlending));
     requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
       .every(key=>typeof s[key] === 'boolean'));
     requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
@@ -1094,6 +1096,8 @@
             s.proximity=({0:.18,4:.5,10:.75,24:1})[s.locality];
             delete s.locality;delete s.resemblance;
           }
+          // Preserve the original highlight-first finish on existing edits.
+          if(s.algorithm==='reconstruct'&&s.colorMode===undefined)s.colorMode='original';
           for(const [field,value] of Object.entries(METHOD_DEFAULTS)){
             if(edit.settings[field]===undefined)edit.settings[field]=value;
           }

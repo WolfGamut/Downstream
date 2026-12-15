@@ -190,9 +190,11 @@ h2 .icon { width:17px; height:17px }
 #algorithms button[aria-pressed=true] { background:#503829; border-color:var(--orange); color:#ffcfac }
 #algorithms button:is(:hover,[aria-pressed=true]) canvas { opacity:1 }
 #sortBusy { color:var(--teal); margin-bottom:0 }
+#reconstructOptions :is(.select-field,.slider-field) { margin-top:10px }
+#reconstructOptions select { width:119px }
 #reseed,#renderPreview { width:100%; height:29px; margin-top:10px; font-size:12px }
-.slider-field:has(:is(#seedCount,#strandWidth,#cohesion)) { --hue:var(--blue) }
-.slider-field:has(:is(#growth,#binding)) { --hue:var(--teal) }
+.slider-field:has(:is(#seedCount,#strandWidth,#cohesion,#colorSpread)) { --hue:var(--blue) }
+.slider-field:has(:is(#growth,#binding,#colorBlending)) { --hue:var(--teal) }
 .presets button.selected { background:#5b4779; color:#f6edff }
 .slider-field { display:block; margin-top:14px; --hue:var(--purple) }
 .slider-field:has(:is(#strength,#stretch,#glitchAmount,#freezeAmount,#blockDamage,#printAmount)) { --hue:var(--orange) }
