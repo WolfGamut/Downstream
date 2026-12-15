@@ -2,11 +2,13 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.5.1
+## Current build · Dev 0.6.0
 
-Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Switch variations to see Gravity, Crystallization and Reconstruction. The thumbnails use crops from your images. Each method exposes its own controls. The sample Gravity and Crystallization loops run in place. Reconstruction uses two images. The outgoing pixels form the next image, then gain the destination colors in place, starting with the highlights. The example has zero linger for a continuous transition. Older projects retain their saved timing and use the new in-place finish.
+Open [Reconstruction.downstream](examples/Reconstruction.downstream) in **Project → Open project**. Click **Render preview** to play the six-second loop. Compare the short vertical strands, horizontal bands and long fine strands in the Project menu. [Three methods.downstream](<examples/Three methods.downstream>) also includes Gravity and Crystallization.
 
-Gravity and Reconstruction recalculate the pixel order as the animation develops. Crystallization precomputes facets and growth times. The preview uses a maximum long edge of 960 px. Export computes every requested frame at output size, even if the preview cannot play at full speed.
+Reconstruction matches the outgoing and incoming pixels once per leg using brightness, color, local contrast and distance. The matches move along both axes. Bright and dark pixels sort into strands along the chosen direction while the incoming colors take over. Each frame packs the pairs into the available spaces. This preserves the pixel count, though nearby paths can exchange places. Matching uses image features and can split a subject across several similar regions.
+
+The live preview fits within 960 px. The optional playback cache stores both legs in memory at about 24 fps and reuses the clean holds. It scales the stored frames to fit 160 MiB. Export builds new maps for the requested size. Older projects keep their images and timing. Old match sizes map to Locality. The previous Resemblance control has no equivalent. Use the 0.5.1 backup to reproduce the old look.
 
 ### Earlier methods
 
@@ -21,7 +23,7 @@ Phase 2 is complete. The main timing controls from Phase 3, the incoming-edge ex
 ## The experience to protect
 
 - The photo fills the available space at its own aspect ratio. A recognizable part of the image should usually survive beside the streaks. The starting look uses the image's colors.
-- A single photo loops back to itself. A pair runs A → B → A. Classic, Gravity and Crystallization move the outgoing image down as the next one enters from above. Reconstruction holds the shapes in place as the colors resolve.
+- A single photo loops back to itself. A pair runs A → B → A. Classic, Gravity and Crystallization move the outgoing image down as the next one enters from above. Reconstruction moves paired pixels to their destination while sorting them into strands.
 - **Distortion** is the one-slider idea we chose as option C. At the low end a few short strands disturb a recognizable image. In the middle, features pull into long groups. At the high end almost the entire image can turn into streaks. Manual width, length, selection and timing choices stay under the artist's control.
 - Classic stays available as a reference. Every new method should respond to image content. Compare it against Classic with the same inputs, frame time, width and motion curve before promoting it.
 - Keep the interface gray with saturated orange, purple, blue and blue-green accents. Keep labels short. Show the image, transport, essential sort controls and timing first. Reveal specialist controls where they apply. Explain an empty selection and give a direct way to inspect it.
@@ -67,7 +69,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 | Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
 | Gravity · available | Let dark, light or saturated areas overtake other pixels. Cohesion groups neighboring colors into layers. |
 | Crystallization · available | Grow faceted regions from image detail. Sort each region's colors into faces and growth rings. |
-| Reconstruction · available | Match the changing brightness ranks of the next image with pixels from the outgoing photo. Match globally or within tiles. |
+| Reconstruction · available | Match pixels between photos and animate their paths. Adjust Stretch, Sort width, Cohesion, Locality and Direction. |
 | Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
 | Image-guided transitions · available | **Selection → Protect edges → Detect edges in → Other image** splits A's streaks at B's outlines and swaps guides on the return trip. Try a forest breaking into the shape of a skyline. |
 | Clumping and liquefaction | Let neighboring columns gather, split and merge in response to the photo. |
@@ -85,8 +87,15 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 ### 6 · Performance and quality
 
 - [x] Use WebGL 2 for rendering, workers for sort maps, and a local hash-checked FFmpeg encoder. No external editor or hosted service is required.
+- [x] Render a cached Reconstruction loop for continuous playback and scrubbing. Clear cached frames when the image, mask or settings change.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.6
+
+- Tracked a white disk across 121 positions. All 441 white pixels crossed the center strip, with unique addresses throughout. Verified that the last frame places each pair at its destination. Repeated the crossing in the browser with antialiased input and checked both directions.
+- Checked worker and live maps, all five controls, both timing modes, transparent pixels, selection, identical inputs, scrubbing and project migration. Verified cancellation, replay, automatic invalidation and full-resolution frame matching for an unscaled cache.
+- Exported the short vertical strands variation at 960 × 640 and 60 fps with the cache enabled. Compared 22 decoded frames against the live preview. Also verified all 24 frames and dimensions of a 1120 × 700 original-size MP4. These checks use generated images. Visual testing on personal photos remains open.
 
 ## Verification for Dev 0.5.1
 

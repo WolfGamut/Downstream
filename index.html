@@ -75,7 +75,7 @@
           <button data-method="classic" title="Sort along straight or curved paths" aria-pressed="true"><canvas width="216" height="82"></canvas>Classic</button>
           <button data-method="gravity" title="Let heavy colors settle through lighter ones" aria-pressed="false"><canvas width="216" height="82"></canvas>Gravity</button>
           <button data-method="crystal" title="Grow crystals from detail in the image" aria-pressed="false"><canvas width="216" height="82"></canvas>Crystallization</button>
-          <button data-method="reconstruct" title="Draw the next image with the current photo's colors. Uses two images." aria-pressed="false"><canvas width="216" height="82"></canvas>Reconstruction</button>
+          <button data-method="reconstruct" title="Match pixels from both photos and move them in sorted strands. Uses two images." aria-pressed="false"><canvas width="216" height="82"></canvas>Reconstruction</button>
         </div>
         <div class="presets segmented" role="group" aria-label="Sorting presets">
           <button data-preset="soft">Soft</button><button data-preset="cascade" class="selected">Classic</button><button data-preset="shred">Strong</button>
@@ -99,9 +99,13 @@
           <button id="reseed" class="button quiet" title="Place a new set of seeds">New seeds</button>
         </div>
         <div id="reconstructOptions" hidden>
-          <label class="slider-field"><span>Resemblance <output id="resemblanceValue"></output></span><input id="resemblance" aria-label="Resemblance" type="range" min="0" max="100" value="100"></label>
-          <label class="select-field" title="Match brightness across the whole image or within smaller areas">Match within<select id="locality"><option value="0">Whole image</option><option value="4">Large tiles</option><option value="10">Medium tiles</option><option value="24">Small tiles</option></select></label>
-          <p class="help" id="reconstructHint">Pixels rearrange, then highlights change color first.</p>
+          <label class="slider-field"><span>Stretch <output id="stretchValue"></output></span><input id="stretch" aria-label="Stretch" type="range" min="0" max="100" value="42"></label>
+          <label class="slider-field"><span>Sort width <output id="strandWidthValue"></output></span><input id="strandWidth" aria-label="Sort width" type="range" min="1" max="64" value="3"></label>
+          <label class="slider-field"><span>Cohesion <output id="bindingValue"></output></span><input id="binding" aria-label="Cohesion" type="range" min="0" max="100" value="72"></label>
+          <label class="slider-field"><span>Locality <output id="proximityValue"></output></span><input id="proximity" aria-label="Locality" type="range" min="0" max="100" value="38"></label>
+          <label class="select-field" title="Direction of the brightest strands">Direction<select id="flowDirection"><option value="down">Down</option><option value="up">Up</option><option value="left">Left</option><option value="right">Right</option></select></label>
+          <button id="renderPreview" type="button" class="button quiet" title="Render a local loop for playback and scrubbing">Render preview</button>
+          <p id="previewInfo" class="help" role="status" hidden></p>
         </div>
         <p id="sortBusy" class="help" role="status" hidden>Preparing sort…</p>
         <p class="help notice" id="sortNotice" role="status" hidden></p>
@@ -257,6 +261,12 @@
       <p>Variations share the current photos. Save the project to keep them.</p>
     </fieldset>
     <p id="projectStatus" role="status"></p>
+  </dialog>
+  <dialog id="previewDialog" aria-labelledby="previewTitle">
+    <div class="dialog-heading"><h2 id="previewTitle">Rendering preview</h2></div>
+    <progress id="previewProgress" max="1" value="0" aria-label="Preview progress"></progress>
+    <p id="previewStatus" role="status"></p>
+    <div class="dialog-actions"><button id="cancelPreview" class="button quiet">Cancel</button></div>
   </dialog>
   <dialog id="exportDialog">
     <div class="dialog-heading"><h2>Export video</h2><button id="closeExport" class="icon-button" aria-label="Close export">×</button></div>

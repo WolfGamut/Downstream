@@ -7,7 +7,8 @@ self.onmessage=event=>{
     if(amount!==undefined){
       if(pixels)rank=FlowEngine.prepareAnimatedSort(new Uint8ClampedArray(pixels),guide,width,height,settings);
       const map=rank(amount,buffer?new Uint8Array(buffer):undefined);
-      self.postMessage({map:map.buffer},[map.buffer]);
+      const paths=pixels?rank.paths?.buffer:undefined;
+      self.postMessage({map:map.buffer,paths},paths?[map.buffer,paths]:[map.buffer]);
       return;
     }
     const {map,paths}=FlowEngine.buildSort(new Uint8ClampedArray(pixels),width,height,settings,guide);

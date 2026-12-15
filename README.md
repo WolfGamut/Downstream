@@ -1,4 +1,4 @@
-# Downstream Dev 0.5.1
+# Downstream Dev 0.6.0
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -19,9 +19,25 @@ The four thumbnails use the same center crop and default method settings. Change
 
 - **Gravity** groups pixels with similar color along the chosen axis. Set **Heaviest** to highlights, shadows or saturated colors. **Distortion** changes how far groups can overtake each other. **Cohesion** controls how much similar material stays together. Set it to 0% to move individual pixels. **Protect edges** stops them at color boundaries. The gravity direction affects sorting inside the image. The conveyor still travels down.
 - **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
-- **Reconstruction** enables two images. Choose image B or keep the sample. The outgoing pixels rearrange by brightness to draw B. Those pixels then take on B’s colors in place, from highlights to shadows. Both roles swap on the return trip. **Resemblance** controls how closely to follow B. **Match within** limits where colors come from. Small tiles can leave visible seams. Use the whole image for the closest brightness match. With independent timing, **Peak time** places the reconstructed shape and **Color curve** controls how it gains its final colors. Leave **Linger** at 0% for continuous change. Raise it to hold the assembled shape before coloring begins. Selecting one image returns to Classic.
+- **Reconstruction** pairs pixels across two images by color, brightness, nearby detail and position. Each pair moves toward its destination while its colors change. The brightest destination colors arrive first. Selecting one image returns to Classic.
 
-At full strength, before spatial masks or effects, each completed sort uses the original eligible pixels once. Gravity and Reconstruction recalculate their ordering on each changing frame, so previews may skip frames on large edits. The exporter computes each frame at the requested output resolution. Crystallization uses an extra texture per image, Gravity caches the layer boundaries, and Reconstruction caches both source orders in memory. If the full-size job runs out of memory, choose a smaller size in Export video.
+### Try Reconstruction
+
+Open [Reconstruction.downstream](examples/Reconstruction.downstream) with **Project → Open project** and click **Render preview**. Try the horizontal bands and long fine strands in the Project menu. To use your photos, replace A and B. For a single-photo loop in this method, load the same photo into both slots.
+
+| Control | What changes |
+| --- | --- |
+| Stretch | Length of the sorted runs and how far highlights pull away from shadows. At zero the pairs still move between images. |
+| Sort width | How many neighboring columns or rows share the same timing and run boundaries. Width is measured in output pixels. |
+| Cohesion | How closely neighboring strands move together. Higher settings favor nearby matches and smoother changes across strands. |
+| Locality | Low values favor color matches across the image. High values keep more detail near its original location. |
+| Direction | Sends highlights down, up, left or right as the pairs travel. |
+
+**Transition curve** controls the whole trip. With independent timing, **Peak time** places the strongest stretch, **Linger** holds that frame and **Arrival curve** controls the rest of the trip. Keep Linger at 0% for continuous motion. Use **Compare** to see a simple blend of both photos. Older projects keep their timing and selection, but Reconstruction looks different. Previous tile sizes map to Locality and the old Resemblance value is retired.
+
+**Render preview** builds both legs locally at about 24 fps and starts playback. Scrub to review, then choose **Clear preview** to return to live rendering. Edits discard the cache. The cached frames use up to 160 MiB and scale down for longer loops. **Save frame** uses the live preview resolution and **Export video** recalculates each frame at the requested size. Cached frames stay out of project files.
+
+The match is approximate. Distinct shapes can break up when several regions share a color. Each eligible source address occurs once per Reconstruction frame before masks and effects. Neighboring pixels can trade places when paths cross. Gravity and Reconstruction can skip frames during live playback. At large export sizes both need extra memory. Choose a smaller size if the full-size job runs out of memory.
 
 ## Try contour sorting
 
@@ -74,7 +90,7 @@ Travel time and hold are per image. **Edit curve** opens the Bézier editor. Dra
 
 **Distortion timing → Independent** separates distortion from the movement curve. **Peak time** places the strongest moment within each streak's duration. **Linger** holds it at full strength for a fraction of that duration. The orange interval on the timeline represents a column with an average delay. **Delay movement** allows sorting to start before travel, with a blue marker on the graph. All three controls use percentages of the transition and leave the clean holds intact.
 
-For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images move down in Classic, Gravity and Crystallization. Reconstruction keeps both images in place. Switching back to one image restores the earlier movement choice.
+For a single photo choose **Movement → In place** to hold its position as the distortion builds and releases. Two images move down in Classic, Gravity and Crystallization. Reconstruction moves matched pixels in both axes. Switching back to one image restores the earlier movement choice.
 
 ## Experimental
 

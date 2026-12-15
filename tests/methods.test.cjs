@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {prepareAnimatedSort,animatedAmount,prepareReconstruction,reconstructionAmount,reconstructionColorPhase,reconstructionCurveTime,reconstructionOrder,EASING_PRESETS,buildSort,unpackProject,packProject,METHOD_DEFAULTS}=require('../engine.js');
+const {prepareAnimatedSort,animatedAmount,prepareReconstruction,transportTime,EASING_PRESETS,buildSort,unpackProject,packProject,METHOD_DEFAULTS}=require('../engine.js');
 
 function photo(w,h,value){
   const pixels=new Uint8ClampedArray(w*h*4);
@@ -53,66 +53,105 @@ test('gravity exchanges layers on each frame without duplicating pixels',()=>{
   assert.deepEqual(rank(animatedAmount(.75,o)),mid);
   assert.notDeepEqual(mid,prepareAnimatedSort(a,null,w,h,{...o,cohesion:0})(animatedAmount(.25,o)));
 });
-test('reconstruction places the actual source colors in the target brightness order',()=>{
-  const o={algorithm:'reconstruct',resemblance:1,locality:0},a=[50,240,100,0],b=[170,20,255,55];
-  assert.deepEqual(sortLine(a,o,b),[2,3,1,0]);
-  assert.deepEqual(sortLine(b,o,a),[3,2,0,1]);
-  assert.deepEqual(sortLine(a,{...o,resemblance:0},b),[0,1,2,3]);
-  assert.deepEqual(sortLine(a,{...o,locality:4},b),[0,1,2,3]);
-  assert.deepEqual(sortLine(a,o,[170,null,255,55]),[0,1,2,3]);
-  assert.throws(()=>sortLine(a,o),/second image/);
+test('a bright disk physically crosses the middle without duplicating or losing pixels',()=>{
+  const w=128,h=80;
+  const disk=cx=>photo(w,h,(x,y)=>(x-cx)**2+(y-40)**2<=12**2?255:0);
+  const a=disk(22),b=disk(106),rank=prepareReconstruction(a,b,w,h,{});
+  const map=new Uint8Array(w*h*4),seen=new Uint8Array(w*h);
+  let last=0;
+  for(let step=0;step<=120;step++){
+    assert.equal(rank(step/120,map),map);
+    seen.fill(0);
+    let count=0,sum=0,middle=0;
+    for(let i=0;i<w*h;i++){
+      const j=source(map,i,w);
+      assert.equal(seen[j]++,0);
+      if(!step)assert.equal(j,i);
+      const dest=source(rank.paths,j,w);
+      if(step===120)assert.equal(dest,i);
+      assert.equal(a[4*j],b[4*dest]);
+      if(!a[4*j])continue;
+      count++;sum+=i%w;
+      if(i%w>=40&&i%w<88)middle++;
+    }
+    assert.equal(count,441);
+    const center=sum/count;
+    assert.ok(center>=last-.2);
+    last=center;
+    if(step===60){assert.equal(middle,441);assert.ok(Math.abs(center-64)<2);}
+  }
+  assert.equal(last,106);
 });
-test('intermediate reconstruction reranks original pixels and is independent of scrub order',()=>{
-  const a=photo(8,5,(x,y)=>x*24+y*7);
-  const b=photo(8,5,(x,y)=>245-x*26-y*4);
-  const o={algorithm:'reconstruct',resemblance:1,locality:0,curve:EASING_PRESETS.smooth};
-  assert.equal(reconstructionAmount(0,o),0);
-  assert.ok(Math.abs(reconstructionAmount(.5,o)-1)<1e-8);
-  const custom={...o,distortionTiming:'custom',peakAt:.4,linger:.25};
-  assert.equal(reconstructionAmount(.45,custom),1);
-  assert.ok(Math.abs(reconstructionAmount(.15,custom)-.5)<1e-8);
-  const rank=prepareReconstruction(a,b,8,5,o);
-  const order=Array.from({length:40},(_,i)=>i);
-  const positions=m=>order.map(i=>source(m,i,8));
-  const m=rank(.53);
-  assert.notDeepEqual(m,rank(0));
-  assert.notDeepEqual(m,rank(1));
-  assert.deepEqual(positions(rank(0)),order);
-  assert.deepEqual(positions(m).sort((x,y)=>x-y),order);
-  assert.deepEqual(rank(.53,rank(.8)),m);
+test('reconstruction is deterministic across workers, seeks and direction changes',()=>{
+  const w=113,h=81;
+  const a=photo(w,h,(x,y)=>[x*2,y*3,(x+y)%256,255]);
+  const b=photo(w,h,(x,y)=>[y*3,(x+y)%256,255-2*x,255]);
+  const o={algorithm:'reconstruct'},rank=prepareAnimatedSort(a,b,w,h,o);
+  const mid=rank(.5),{map,paths}=buildSort(a,w,h,o,b);
+  assert.deepEqual(mid,map);assert.deepEqual(paths,rank.paths);
+  const cached=prepareAnimatedSort(a,b,w,h,o,structuredClone(paths));
+  for(const t of [.98,.12,.6,0,.83,1,.5]){
+    assert.deepEqual(rank(t),cached(t));
+    if(t!==.5)assert.notDeepEqual(mid,rank(t));
+  }
+  for(const change of [{stretch:.93},{strandWidth:13},{binding:0},{proximity:1},
+      {flowDirection:'left'},{flowDirection:'up'},{flowDirection:'right'}]){
+    const alt=prepareAnimatedSort(a,b,w,h,{...o,...change})(.5);
+    assert.notDeepEqual(alt,mid);
+    assert.equal(new Set(Array.from({length:w*h},(_,i)=>source(alt,i,w))).size,w*h);
+  }
+  assert.throws(()=>prepareReconstruction(a,null,w,h,o),/second image/);
 });
-test('reconstruction hands off at the peak and resolves the target in both timing modes',()=>{
-  for(const curve of Object.values(EASING_PRESETS)){
-    for(const distortionTiming of ['linked','custom']){
-      const options={distortionTiming,curve,peakAt:.42,linger:.2,resemblance:.8};
-      assert.equal(reconstructionColorPhase(0,options),0);
-      let before=0;
-      for(let i=0;i<=100;i++){
-        const t=i/100;
-        const color=reconstructionColorPhase(t,options);
-        assert.ok(color>=before&&color<=1);
-        if(color>0)assert.equal(reconstructionAmount(t,options),options.resemblance);
-        before=color;
+test('reconstruction protects transparency in both photos, including an empty selection',()=>{
+  const w=19,h=23;
+  const a=photo(w,h,(x,y)=>x%4===0?null:255-10*y);
+  const b=photo(w,h,(x,y)=>y%3===0?null:10*x);
+  for(const lower of [.4,1]){
+    const rank=prepareReconstruction(a,b,w,h,{lower,upper:.85});
+    for(const map of [rank.paths,rank(.7),rank(1)]){
+      for(let i=0;i<w*h;i++){
+        const v=a[4*i];
+        if(!a[4*i+3]||!b[4*i+3]||v<255*lower||v>255*.85){
+          assert.equal(source(map,i,w),i);assert.equal(map[4*i]&128,0);
+        }
       }
-      assert.equal(before,1);
     }
   }
-  const independent={distortionTiming:'custom',curve:EASING_PRESETS.linear,peakAt:.5,linger:.2};
-  assert.equal(reconstructionCurveTime(.55,independent),0);
-  assert.equal(reconstructionColorPhase(.60,independent),0);
-  assert.ok(Math.abs(reconstructionColorPhase(.80,independent)-.5)<1e-6);
-  assert.equal(reconstructionColorPhase(1,independent),1);
 });
-test('target tones change from bright to dark and distribute ties across their full rank interval',()=>{
-  const order=reconstructionOrder(photo(4,1,x=>[11,181,181,250][x]));
-  const interval=(table,k)=>Array.from(table.slice(4*k,4*k+2));
-  assert.deepEqual(interval(order,250),[0,64]);
-  assert.deepEqual(interval(order,181),[64,191]);
-  assert.deepEqual(interval(order,11),[191,255]);
-  const flat=reconstructionOrder(photo(9,3,()=>140));
-  assert.deepEqual(interval(flat,140),[0,255]);
-  const transparent=reconstructionOrder(photo(2,1,x=>x?[220,20,15,0]:[15,240,90,0]));
-  assert.deepEqual(interval(transparent,34),[0,255]);
+test('identical photos keep their original pairings and sort in place',()=>{
+  const w=48,h=75;
+  const a=photo(w,h,(x,y)=>(y*7+x*11)%256);
+  const rank=prepareReconstruction(a,a,w,h,{});
+  for(let i=0;i<w*h;i++)assert.equal(source(rank.paths,i,w),i);
+  assert.deepEqual(rank(0),rank(1));
+  assert.notDeepEqual(rank(.5),rank(0));
+  const still=prepareReconstruction(a,a,w,h,{stretch:0});
+  assert.deepEqual(still(.5),rank(0));
+});
+test('linked curves and independent timing move continuously from source to destination',()=>{
+  for(const curve of Object.values(EASING_PRESETS))for(const distortionTiming of ['linked','custom']){
+    const o={algorithm:'reconstruct',curve,distortionTiming,peakAt:.25,linger:.2};
+    assert.equal(transportTime(0,o),0);assert.equal(transportTime(1,o),1);
+    let previous=0;
+    for(let step=1;step<=100;step++){
+      const t=step/100,amount=animatedAmount(t,o);
+      assert.equal(amount,transportTime(t,o));
+      assert.ok(amount>=previous);
+      previous=amount;
+    }
+    if(distortionTiming==='custom'){
+      assert.equal(transportTime(.2,o),.5);
+      assert.equal(transportTime(.4,o),.5);
+      assert.ok(transportTime(.7,o)>.5);
+    }
+  }
+});
+test('0.5 reconstruction projects upgrade the previous tile size to locality',async()=>{
+  const file=new Blob([fs.readFileSync(path.join(__dirname,'../examples/Three methods.downstream'))]);
+  const {settings}= (await unpackProject(file)).variations[2];
+  assert.equal(settings.algorithm,'reconstruct');assert.equal(settings.proximity,.18);
+  assert.equal(settings.stretch,METHOD_DEFAULTS.stretch);
+  assert.equal(settings.locality,undefined);assert.equal(settings.resemblance,undefined);
 });
 test('crystal sites respond to detail, produce a range of arrival times and are repeatable',()=>{
   const w=173,h=205;
@@ -132,7 +171,7 @@ test('all new peak maps are bijections, including transparent and excluded color
     const a=photo(w,h,(x,y)=>x%17===0?null:(11*x+23*y)%256);
     const b=photo(w,h,(x,y)=>(29*x+7*y)%256);
     for(const algorithm of ['gravity','crystal','reconstruct']){
-      const {map}=buildSort(a,w,h,{algorithm,lower:.15,upper:.95,locality:10},b);
+      const {map}=buildSort(a,w,h,{algorithm,lower:.15,upper:.95,proximity:.75},b);
       const seen=new Uint8Array(w*h);
       for(let i=0;i<w*h;i++){
         const j=source(map,i,w),v=a[i*4];
@@ -150,14 +189,14 @@ test('0.4 projects get classic defaults and new algorithm settings survive a rou
   const bytes=fs.readFileSync(path.join(__dirname,'../examples/Contours.downstream'));
   const {current,sources,variations}=await unpackProject(new Blob([bytes]));
   for(const [key,value] of Object.entries(METHOD_DEFAULTS))assert.equal(current.settings[key],value);
-  Object.assign(current.settings,{algorithm:'reconstruct',locality:4});
+  Object.assign(current.settings,{algorithm:'reconstruct',proximity:.4,flowDirection:'left',strandWidth:14});
   assert.throws(()=>packProject(current,variations,sources));
   current.two=true;
   Object.assign(variations[0].settings,{algorithm:'gravity',gravityDirection:'left',cohesion:.54});
   Object.assign(variations[1].settings,{algorithm:'crystal',seedCount:70,growth:.46,crystalSeed:250});
   const result=await unpackProject(packProject(current,variations,sources));
   assert.deepEqual(result.current,current);assert.deepEqual(result.variations,variations);
-  for(const bad of [{algorithm:'bad'},{seedCount:500},{gravityDirection:'other'},{resemblance:-1}]){
+  for(const bad of [{algorithm:'bad'},{seedCount:500},{gravityDirection:'other'},{stretch:-1},{strandWidth:0},{binding:2},{flowDirection:'north'},{proximity:1.5}]){
     assert.throws(()=>packProject({...current,settings:{...current.settings,...bad}},variations,sources));
   }
 });

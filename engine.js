@@ -327,7 +327,8 @@
   }
   const METHOD_DEFAULTS = Object.freeze({
     algorithm:'classic', weight:'light', gravityDirection:'down', cohesion:.6,
-    seedCount:46, growth:.75, crystalSeed:23, resemblance:1, locality:0
+    seedCount:46, growth:.75, crystalSeed:23,
+    strandWidth:3, stretch:.42, binding:.72, proximity:.38, flowDirection:'down'
   });
   const METHODS = ['classic','gravity','crystal','reconstruct'];
   // Extra methods encode one source address per destination. RG and BA
@@ -460,97 +461,267 @@
   function toneKey(data,i) {
     return Math.round(brightness(data,4*i)*16);
   }
-  // A changing target ordering draws B using the exact pixels of A. Cache
-  // the source order once per leg. Every intermediate frame comes directly
-  // from its time on the curve, independent of which frame came before it.
-  function reconstructionAmount(t,o) {
-    const limit=o.distortionTiming==='custom'?distortionWindow(o.peakAt,o.linger).start:0;
-    const phase=limit?t/limit:2*cubicEase(t,o.curve);
-    return o.resemblance*smooth(clamp(phase));
+  // Each pair keeps its identity from departure to arrival. The same
+  // endpoints drive the source address, target color and trajectory.
+  function transportTime(t,o) {
+    if(o.distortionTiming!=='custom')return cubicEase(t,o.curve);
+    const {start,end}=distortionWindow(o.peakAt,o.linger);
+    if(t<start)return .5*smooth(clamp(t/start));
+    if(t<=end)return .5;
+    return .5+.5*cubicEase(clamp((t-end)/(1-end)),o.curve);
   }
-  // Each brightness level occupies an interval in the target histogram.
-  // Its start/end ranks let flat areas fill gradually and keep low-contrast
-  // photos from changing color in a single step. Transparent pixels use
-  // the same neutral background as photo() in the renderer.
-  function reconstructionOrder(pixels) {
-    const count=new Uint32Array(256), n=pixels.length/4;
-    const order=new Uint8Array(256*4);
-    const background=255*(.13*.2126+.135*.7152+.15*.0722);
-    for(let i=0;i<pixels.length;i+=4){
-      const a=pixels[i+3]/255;
-      count[Math.round(brightness(pixels,i)*a+background*(1-a))]++;
+
+  // Opponent colors, luminance and local contrast. Measure detail at a
+  // consistent photo scale instead of matching individual grains.
+  function descriptors(p,w,h) {
+    const n=w*h,r=Math.max(1,Math.round(Math.min(w,h)/240));
+    const tone=new Uint8Array(n),red=new Uint8Array(n),blue=new Uint8Array(n),edge=new Uint8Array(n);
+    for(let i=0;i<n;i++){
+      const j=4*i;
+      tone[i]=Math.round(brightness(p,j));
+      red[i]=(p[j]-p[j+1]+256)>>1;
+      blue[i]=(p[j+2]-p[j+1]+256)>>1;
     }
-    let seen=0;
-    for(let k=255;k>=0;k--){
-      order[4*k]=Math.round(255*seen/n);
-      seen+=count[k];
-      order[4*k+1]=Math.round(255*seen/n);
-      order[4*k+3]=255;
+    for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
+      const dx=tone[i+Math.min(r,w-1-x)]-tone[i-Math.min(r,x)];
+      const dy=tone[i+Math.min(r,h-1-y)*w]-tone[i-Math.min(r,y)*w];
+      edge[i]=Math.min(255,Math.abs(dx)+Math.abs(dy));
     }
-    return order;
+    return [tone,red,blue,edge];
   }
-  // The first pass sorts A into B's shapes. The second pass replaces
-  // those colors in position, in the target's brightness order.
-  function reconstructionCurveTime(t,o) {
-    if(o.distortionTiming!=='custom')return t;
-    const {end}=distortionWindow(o.peakAt,o.linger);
-    return clamp((t-end)/(1-end));
+  // Split two equal-size sets of pixels along a common feature, then
+  // recursively match their lower and upper parts. Spatial splits take
+  // over as the two palettes narrow. All splits preserve ties.
+  function matchPixels(a,b,w,h,mask,o){
+    const n=w*h,source=new Uint32Array(n),target=new Uint32Array(n);
+    let count=0;
+    for(let i=0;i<n;i++)if(mask[i]){source[count]=target[count]=i;count++;}
+    const scratch=new Uint32Array(count);
+    const bins=new Uint32Array(Math.max(w,h,256));
+    const ax=[...a,null,null],bx=[...b,null,null];
+    const spatial=.12+.82*o.proximity+.17*o.binding;
+    const weights=[1,.82,.82,.31,255*spatial/w,255*spatial/h];
+    function value(i,axis,data){
+      return axis===4?i%w:axis===5?Math.floor(i/w):data[axis][i];
+    }
+    function spread(ids,data,axis,lo,hi){
+      let low=Infinity,high=-Infinity;
+      const stride=Math.max(1,(lo===0&&hi===count)?1:Math.floor((hi-lo)/80));
+      for(let j=lo;j<hi;j+=stride){
+        const v=value(ids[j],axis,data);
+        if(v<low)low=v;
+        if(v>high)high=v;
+      }
+      return high-low;
+    }
+    function partition(ids,data,axis,lo,hi,mid,cut){
+      if(cut<0){
+        const length=axis<4?256:axis===4?w:h;
+        bins.fill(0,0,length);
+        for(let j=lo;j<hi;j++)bins[value(ids[j],axis,data)]++;
+        let lower=lo;
+        cut=0;
+        while(lower+bins[cut]<mid)lower+=bins[cut++];
+        let left=lo,right=mid,remaining=mid-lower;
+        for(let j=lo;j<hi;j++){
+          const id=ids[j],v=value(id,axis,data);
+          if(v<cut||(v===cut&&remaining-- > 0))scratch[left++]=id;
+          else scratch[right++]=id;
+        }
+      }else{
+        let left=lo,right=mid;
+        for(let j=lo;j<hi;j++){
+          const id=ids[j];
+          if(data[axis][id]<=cut)scratch[left++]=id;
+          else scratch[right++]=id;
+        }
+      }
+      ids.set(scratch.subarray(lo,hi),lo);
+    }
+    function pair(lo,hi,depth){
+      const length=hi-lo;
+      if(length<=8){
+        // Match the last few neighbors directly to resolve color ties.
+        for(let i=lo;i<hi-1;i++){
+          let best=i,score=Infinity;
+          for(let j=i;j<hi;j++){
+            let cost=0;
+            for(let k=0;k<6;k++){
+              const delta=value(source[i],k,ax)-value(target[j],k,bx);
+              cost+=weights[k]*weights[k]*delta*delta;
+            }
+            if(cost<score){best=j;score=cost;}
+          }
+          const tmp=target[best];target[best]=target[i];target[i]=tmp;
+        }
+        return;
+      }
+      let axis=4,score=0;
+      for(let k=depth<9?0:4;k<6;k++){
+        const sa=spread(source,ax,k,lo,hi),sb=spread(target,bx,k,lo,hi);
+        const shared=Math.min(sa,sb);
+        const size=(shared+.08*Math.max(sa,sb))*weights[k];
+        if(size>score){score=size;axis=k;}
+      }
+      let mid=lo+(length>>1),cut=-1;
+      // A shared gap in the tone histogram can isolate a small moving
+      // highlight even when it is much smaller than half the image.
+      if(axis<4&&depth<5){
+        const ca=new Uint32Array(256),cb=new Uint32Array(256);
+        for(let j=lo;j<hi;j++){ca[ax[axis][source[j]]]++;cb[bx[axis][target[j]]]++;}
+        let na=0,nb=0,gap=12,prev=-1;
+        for(let v=0;v<256;v++){
+          if(!ca[v]&&!cb[v])continue;
+          if(na&&na===nb&&v-prev>gap){mid=lo+na;cut=prev;gap=v-prev;}
+          na+=ca[v];nb+=cb[v];prev=v;
+        }
+      }
+      partition(source,ax,axis,lo,hi,mid,cut);
+      partition(target,bx,axis,lo,hi,mid,cut);
+      pair(lo,mid,depth+1);pair(mid,hi,depth+1);
+    }
+    // Look for distinctive bright or dark islands before dividing the
+    // picture spatially. Allow sparse antialiased edges inside a tone gap.
+    function tail(ids,tone,lo,hi,bright){
+      bins.fill(0,0,256);
+      for(let j=lo;j<hi;j++)bins[bright?255-tone[ids[j]]:tone[ids[j]]]++;
+      const size=hi-lo,noise=Math.floor(size/40000);
+      let total=0,last=-1,best=0,gap=16;
+      for(let v=0;v<256&&total<=size*.08;v++){
+        if(bins[v]>noise){
+          if(total>size*.0002&&last>=0&&v-last>gap){best=total;gap=v-last;}
+          last=v;
+        }
+        total+=bins[v];
+      }
+      return best;
+    }
+    let lo=0,hi=count;
+    if(o.proximity<.9)for(const bright of [true,false]){
+      const size=Math.min(tail(source,a[0],lo,hi,bright),tail(target,b[0],lo,hi,bright));
+      if(!size)continue;
+      const mid=bright?hi-size:lo+size;
+      partition(source,ax,0,lo,hi,mid,-1);
+      partition(target,bx,0,lo,hi,mid,-1);
+      if(bright){pair(mid,hi,1);hi=mid;}
+      else {pair(lo,mid,1);lo=mid;}
+    }
+    pair(lo,hi,0);
+    const destination=new Uint32Array(n);
+    for(let i=0;i<n;i++)destination[i]=i;
+    for(let j=0;j<count;j++)destination[source[j]]=target[j];
+    return destination;
   }
-  function reconstructionColorPhase(t,o) {
-    const progress=cubicEase(reconstructionCurveTime(t,o),o.curve);
-    return o.distortionTiming==='custom'?progress:clamp(2*progress-1);
-  }
-  function prepareReconstruction(pixels,guide,w,h,o) {
+  // Project each pair onto its path, then pack along the two screen axes.
+  // Counted ranks act as collision resolution. Even at a crossing every
+  // selected slot has exactly one occupant, with no holes or overdraw.
+  function prepareReconstruction(pixels,guide,w,h,options,matchedPaths){
     if(!guide||guide.length!==pixels.length)throw new Error('Reconstruction needs a second image.');
-    const mask=selection(pixels,w,h,o);
-    const divisions=o.locality||1;
-    const columns=Math.min(w,Math.max(1,Math.round(divisions*w/Math.max(w,h))));
-    const rows=Math.min(h,Math.max(1,Math.round(divisions*h/Math.max(w,h))));
-    const from=new Uint16Array(w*h), to=new Uint16Array(w*h);
-    const sources=new Uint32Array(w*h);
-    const count=new Uint32Array(4096);
-    const ranges=[];
-    let offset=0;
-    function offsets(){
-      let cursor=offset;
-      for(let k=0;k<count.length;k++){
-        const size=count[k];count[k]=cursor;cursor+=size;
-      }
-      return cursor;
+    const o={...METHOD_DEFAULTS,...options},n=w*h,mask=selection(pixels,w,h,o);
+    const horizontal=['left','right'].includes(o.flowDirection);
+    const sign=['up','left'].includes(o.flowDirection)?-1:1;
+    const span=horizontal?w:h,lanes=horizontal?h:w;
+    const across=horizontal?w:1,along=horizontal?1:w;
+    const paths=matchedPaths||new Uint8Array(4*n),light=new Uint8Array(n);
+    let count=0;
+    for(let i=0;i<n;i++){
+      if(!guide[4*i+3])mask[i]=0;
+      count+=mask[i];
     }
-    for(let cy=0;cy<rows;cy++)for(let cx=0;cx<columns;cx++){
-      const x0=Math.floor(w*cx/columns),x1=Math.floor(w*(cx+1)/columns);
-      const y0=Math.floor(h*cy/rows),y1=Math.floor(h*(cy+1)/rows);
-      count.fill(0);
-      for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
-        if(mask[i]&&guide[i*4+3]){
-          from[i]=toneKey(pixels,i);
-          to[i]=toneKey(guide,i);
-          count[from[i]]++;
-        }else from[i]=65535;
+    // Preview workers transfer packed matches. Reuse them on the main
+    // thread without running the recursive search a second time.
+    const dest=matchedPaths?new Uint32Array(n):
+      matchPixels(descriptors(pixels,w,h),descriptors(guide,w,h),w,h,mask,o);
+    const toneA=new Uint8Array(n),toneB=new Uint8Array(n);
+    const slots=new Uint32Array(count),counts=new Uint32Array(lanes+1);
+    let next=0;
+    for(let x=0;x<lanes;x++){
+      counts[x]=next;
+      for(let y=0;y<span;y++){
+        const i=x*across+y*along,j=i*4;
+        if(matchedPaths)dest[i]=((paths[j]&63)*256+paths[j+1])+w*(paths[j+2]*256+paths[j+3]);
+        else address(paths,i,dest[i],w,!!mask[i]);
+        if(!mask[i])continue;
+        slots[next++]=i;
+        toneA[i]=Math.round(brightness(pixels,j));
+        toneB[i]=Math.round(brightness(guide,4*dest[i]));
       }
-      const end=offsets();
-      for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
-        if(from[i]!==65535)sources[count[from[i]]++]=i;
-      }
-      ranges.push({x0,x1,y0,y1,start:offset,active:end-offset>1});
-      offset=end;
     }
-    return function rank(amount,map=new Uint8Array(w*h*4)){
-      for(const {x0,x1,y0,y1,start,active} of ranges){
-        count.fill(0);
-        for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
-          if(from[i]!==65535)count[Math.round(from[i]+amount*(to[i]-from[i]))]++;
+    counts[lanes]=count;
+    const laneKey=new Uint16Array(n),depth=new Uint16Array(n);
+    const order=new Uint32Array(count),temp=new Uint32Array(count);
+    // Distribute ties across the lane instead of pushing an entire top
+    // or bottom section into the next one when two projected lanes meet.
+    const precision=Math.min(32,Math.floor(65536/lanes));
+    const bins=new Uint32Array(Math.max(256,precision*lanes,4*span));
+    const band=new Float32Array(lanes);
+    for(let x=0;x<lanes;x++){
+      const k=Math.floor(x/o.strandWidth),q=(k+.5)*o.strandWidth/lanes;
+      const loose=seededNoise(392,k)-.5;
+      const wave=.27*Math.sin(24*q)+.16*Math.sin(57*q+1.8);
+      band[x]=loose*(1-.82*o.binding)+wave*o.binding;
+    }
+    function sortBy(ids,key,out,length){
+      bins.fill(0,0,length);
+      for(let j=0;j<count;j++)bins[key[ids[j]]]++;
+      let offset=0;
+      for(let k=0;k<length;k++){
+        const total=bins[k];bins[k]=offset;offset+=total;
+      }
+      for(let j=0;j<count;j++){
+        const i=ids[j];out[bins[key[i]]++]=i;
+      }
+    }
+    function rank(t,map=new Uint8Array(4*n)){
+      if(count<n)for(let i=0;i<n;i++)if(!mask[i])address(map,i,i,w,false);
+      if(t<=0||t>=1){
+        for(let j=0;j<count;j++){
+          const i=slots[j];address(map,t<=0?i:dest[i],i,w);
         }
-        offset=start;offsets();
-        for(let y=y0;y<y1;y++)for(let i=y*w+x0;i<y*w+x1;i++){
-          if(!active||from[i]===65535){address(map,i,i,w,false);continue;}
-          const key=Math.round(from[i]+amount*(to[i]-from[i]));
-          address(map,i,sources[count[key]++],w);
+        return map;
+      }
+      const peak=4*t*(1-t),pull=sign*span*o.stretch*peak;
+      const extent=1+span*.22*o.stretch*(.45+.9*o.binding);
+      const sorting=1-(1-peak)**3;
+      for(let j=0;j<count;j++){
+        const i=slots[j],d=dest[i];
+        const x=horizontal?Math.floor(i/w):i%w,y=horizontal?i%w:Math.floor(i/w);
+        const tx=horizontal?Math.floor(d/w):d%w,ty=horizontal?d%w:Math.floor(d/w);
+        const drift=(1-t)*band[x]+t*band[tx];
+        const u=t+drift*peak*.13;
+        const pos=x+(tx-x)*u;
+        const subpixel=((y*40503)&65535)/65536;
+        laneKey[i]=Math.floor((pos+subpixel)*precision);
+        // Both ends of a pair contribute to its position in the streak.
+        // High tones overtake low tones along the chosen direction.
+        const value=toneA[i]+t*(toneB[i]-toneA[i]);
+        light[i]=Math.round(sign>0?value:255-value);
+        const projected=y+(ty-y)*u+pull*(.31*(value/255-.5)+.27*drift);
+        depth[i]=clamp(Math.round(span+projected*2),0,span*4-1);
+      }
+      sortBy(slots,laneKey,order,lanes*precision);
+      // Keep the run boundaries fixed as time changes. Gradually replace
+      // local depth order with tone order and restore it on arrival.
+      for(let lane=0;lane<lanes;lane++){
+        const width=o.stretch?Math.max(1,extent*(1.2+band[lane])):1;
+        const offset=width*(1+band[lane]);
+        for(let j=counts[lane];j<counts[lane+1];j++){
+          const i=order[j];
+          laneKey[i]=lane;
+          const v=(depth[i]*.5+offset)/width;
+          const run=Math.floor(v);
+          depth[i]=run;
+          light[i]=Math.round((1-sorting)*(v-run)*255+sorting*light[i]);
         }
       }
+      sortBy(order,light,temp,256);
+      sortBy(temp,depth,order,span*4);
+      sortBy(order,laneKey,temp,lanes);
+      for(let j=0;j<count;j++)address(map,slots[j],temp[j],w);
       return map;
-    };
+    }
+    rank.paths=paths;
+    return rank;
   }
 
   // Choose a high-contrast nucleation site from several candidates in
@@ -653,22 +824,22 @@
     return times;
   }
   function animatedAmount(t,o){
-    if(o.algorithm==='reconstruct')return reconstructionAmount(t,o);
+    if(o.algorithm==='reconstruct')return transportTime(t,o);
     const envelope=o.distortionTiming==='custom'?
       distortionAt(t,distortionWindow(o.peakAt,o.linger)):
       Math.sin(Math.PI*cubicEase(t,o.curve));
     const amount=clamp(envelope*o.strength);
     return amount*amount;
   }
-  function prepareAnimatedSort(pixels,guide,w,h,settings){
+  function prepareAnimatedSort(pixels,guide,w,h,settings,matchedPaths){
     const o={...METHOD_DEFAULTS,...settings};
-    return o.algorithm==='gravity'?prepareGravity(pixels,w,h,o):prepareReconstruction(pixels,guide,w,h,o);
+    return o.algorithm==='gravity'?prepareGravity(pixels,w,h,o):prepareReconstruction(pixels,guide,w,h,o,matchedPaths);
   }
   function buildMethod(pixels,w,h,settings,guide) {
     const o={...METHOD_DEFAULTS,...settings};
     if(o.algorithm==='reconstruct'||o.algorithm==='gravity'){
       const rank=prepareAnimatedSort(pixels,guide,w,h,o);
-      return {map:rank(o.algorithm==='gravity'?1:o.resemblance),paths:null};
+      return {map:rank(o.algorithm==='gravity'?1:.5),paths:rank.paths||null};
     }
     if(o.algorithm!=='crystal')throw new Error('Unknown sort method.');
     const mask=selection(pixels,w,h,o),map=new Uint8Array(w*h*4);
@@ -844,7 +1015,8 @@
     requireValue(['dark','light','saturation'].includes(s.weight) &&
       ['down','up','left','right'].includes(s.gravityDirection) && between(s.cohesion) &&
       integer(s.seedCount,3,240) && integer(s.crystalSeed,1,999999) && between(s.growth) &&
-      between(s.resemblance) && [0,4,10,24].includes(s.locality));
+      integer(s.strandWidth,1,64)&&between(s.stretch)&&between(s.binding)&&between(s.proximity)&&
+      ['down','up','left','right'].includes(s.flowDirection));
     requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
       .every(key=>typeof s[key] === 'boolean'));
     requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
@@ -915,6 +1087,13 @@
     if(list(meta?.variations,MAX_VARIATIONS)){
       for(const edit of [meta.current,...meta.variations]){
         if(edit?.settings && typeof edit.settings==='object'){
+          // Translate the previous tiled match sizes to a distance preference.
+          const s=edit.settings;
+          if(s.proximity===undefined&&s.locality!==undefined){
+            requireValue([0,4,10,24].includes(s.locality)&&between(s.resemblance));
+            s.proximity=({0:.18,4:.5,10:.75,24:1})[s.locality];
+            delete s.locality;delete s.resemblance;
+          }
           for(const [field,value] of Object.entries(METHOD_DEFAULTS)){
             if(edit.settings[field]===undefined)edit.settings[field]=value;
           }
@@ -932,7 +1111,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, reconstructionAmount, reconstructionOrder, reconstructionCurveTime, reconstructionColorPhase, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;
