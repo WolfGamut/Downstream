@@ -2,7 +2,11 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.7.3
+## Current build · Dev 0.8.0
+
+The editor keeps the preview, playback and four inspector tabs in view. Change photos in the header and open the method gallery from **Sort**. Use **Selection → Pixels** to decide which pixels qualify and **Selection → Region & mask** to position the effect. Click the timing summary or a timeline event to open its controls. Navigation, scroll positions and expanded groups stay local to the editing session. Saved projects retain the existing format.
+
+### Export
 
 **Export → Format → GIF** renders an infinitely repeating loop through the local FFmpeg encoder. The default is 640 px on the long side at 20 fps. The encoder builds a palette per frame so a second photo can introduce new colors. GIF keeps odd dimensions. GIF and video settings are independent.
 
@@ -10,7 +14,7 @@ Downstream should turn one or two photos into a compelling animated pixel sort i
 
 ### Classic
 
-Classic has a separate **Stagger seed** below Column stagger. Shuffle changes both the individual delays and the smooth wave used by Follow contours. Seed 0 keeps the original timing for older projects. Changing this seed leaves the sort order, streak lengths and glitch settings intact.
+Classic has a separate **Stagger seed** section below Follow contours. Shuffle changes both the individual delays and the smooth wave used by Follow contours. Seed 0 keeps the original timing for older projects. Changing this seed leaves the sort order, streak lengths and glitch settings intact.
 
 ### Gravity
 
@@ -91,7 +95,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 | Crystallization · available | Grow faceted regions from image detail. Sort each region's colors into faces and growth rings. |
 | Reconstruction · available | Match pixels between photos and animate their paths. Adjust Stretch, Sort width, Cohesion, Locality and Direction. |
 | Progressive neighborhood sorting | Actually exchange nearby pixels in deterministic steps and watch small groups coalesce into ordered bands. This is a separate experiment from the one-slider progressive response. |
-| Image-guided transitions · available | **Selection → Protect edges → Detect edges in → Other image** splits A's streaks at B's outlines and swaps guides on the return trip. Try a forest breaking into the shape of a skyline. |
+| Image-guided transitions · available | **Selection → Pixels → Protect edges → Detect edges in → Other image** splits A's streaks at B's outlines and swaps guides on the return trip. Try a forest breaking into the shape of a skyline. |
 | Clumping and liquefaction | Let neighboring columns gather, split and merge in response to the photo. |
 | Residue and signal loss | Let a few outgoing details linger, or temporarily lose fine detail. Resolve fully before the clean hold. |
 
@@ -110,6 +114,12 @@ Try straight, diagonal, radial, spiral, least-change and hand-drawn paths as way
 - [x] Render a cached Gravity or Reconstruction loop for continuous playback and scrubbing. Clear cached frames when the image, mask or settings change.
 - [ ] Profile the sort and export separately on large images. Evaluate GPU sorting only where it improves measured performance. Preserve responsiveness during rapid changes.
 - [ ] Compare full-size and preview output across fine detail, transparent boundaries, very dark or bright photos and different aspect ratios. Investigate a higher resolution inspection mode for large source images.
+
+## Verification for Dev 0.8
+
+- Checked the four tabs, keyboard navigation, remembered panel positions, the method gallery, drawing masks, moving points and jumping to a timeline event. At 1366 × 768 the initial Sort controls fit without scrolling. At 320 × 670 the preview and tabs stay visible while the panel scrolls.
+- Compared the built-in pair at 2.56 seconds. The 1 px and 9 px Classic frames matched the earlier reference pixels exactly. Saved and reopened a project with a painted region, a custom curve, a variation and a scheduled effect. Tested playback caching, 12 overlapping events and decoding of a 12-frame MP4 and a 10-frame GIF.
+- The optional Chrome check is in `tests/inspector.browser.cjs`. The main suite still runs without browser dependencies.
 
 ## Verification for Dev 0.7
 

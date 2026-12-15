@@ -1,8 +1,21 @@
-# Downstream Dev 0.7.3
+# Downstream Dev 0.8.0
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
 The app runs locally with Node.js and a browser supporting WebGL 2. No package installation is needed. Use **Project → Save project** before reloading or closing the page. The browser keeps unsaved edits in memory. See [project.md](project.md) for the roadmap.
+
+## Find your controls
+
+Use the image thumbnails at the top to replace A or B. Choose **One image** or **Two images** beside them. You can still drop one or two photos on the preview.
+
+The four tabs stay in view while you edit. Their second lines show the current method, selection, loop length and effects. An orange dot marks a setting that differs from its starting value. Switching tabs leaves the edit intact and finishes temporary preview tools. When a tab has focus, use Left, Right, Home or End to switch tabs.
+
+- **Sort** opens the current method. Click its name or thumbnail to see all four methods. Choose one to return to the sliders. Escape closes the gallery. Classic’s middle preset is now called **Default**.
+- **Selection → Pixels** sets brightness, saturation, target color and edge restrictions. **Region & mask** controls where the result appears. A teal dot shows which group is active. When no pixels qualify, click **Inspect pixels** below the preview.
+- **Timing** sets travel, holds, movement and curves. Click the summary above the timeline to jump here. **Render preview** appears beside it for Gravity and Reconstruction.
+- **FX → Mix** controls the experimental looks. **FX → Events** schedules them. Click an event on the timeline to open its controls, including when the sidebar is hidden.
+
+When picking a color, editing a mask or placing points, use the tools above the preview. Press Escape or click **Done** or **Cancel** to finish. On narrow windows, the same tabs appear below playback.
 
 ## Projects
 
@@ -68,8 +81,8 @@ For your own image, start with **Movement → In place**, **Column stagger → 0
 
 ## Classic
 
-1. Choose an image in the side panel or drop it onto the preview. Drop two images together or select **Two images** to make an A → B → A loop. B is center-cropped to match A if needed.
-2. Try **Soft**, **Classic** or **Strong** to adjust the four original sliders together and turn off Progressive, Follow contours and Streak range. These presets preserve your selection, sort key, timing and effects.
+1. Choose an image in the header or drop it onto the preview. Drop two images together or select **Two images** to make an A → B → A loop. B is center-cropped to match A if needed.
+2. Try **Soft**, **Default** or **Strong** to adjust the four original sliders together and turn off Progressive, Follow contours and Streak range. These presets preserve your selection, sort key, timing and effects.
 3. Click **Peak** to pause at the chosen peak of the current transition. Click again to restore the previous time and playback state. Editing on a paused hold opens Peak automatically.
 4. Hold **Compare** to see the images moving without sorting, stagger, masks or effects at the same point on the timeline.
 5. Scrub to pause. Space toggles playback. The arrow keys step by 1/30 second when a form control is not focused. Gray sections of the timeline are holds. Colored sections are travel.
@@ -96,7 +109,7 @@ The percentages are relative to image height. A range of **8–30%** gives neigh
 
 **Legacy spacing** only appears for projects with the old settings active. Gap left whole columns unsorted, which produced alternating lines at 1 px. Length variation shortened runs independently. Use **Order & length → Clear** to remove both. Undo restores them.
 
-Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
+Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo beside the method name cover sorting and pixel selection with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
 In Classic, brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and animations.
 
@@ -116,7 +129,7 @@ Single photos start **In place**. Choose **Movement → Down** for the conveyor.
 
 ## Experimental
 
-Effects start off. Open **Experimental** to see six thumbnails rendered from your images. Pick a thumbnail, use a preset or adjust the mixers. **Off** disables continuous effects and scheduled events. A zero amount or density mutes the effects.
+Effects start off. Open **FX → Mix** to see six thumbnails rendered from your images. Pick a thumbnail, use a preset or adjust the mixers. **Off** disables continuous effects and scheduled events. A zero amount or density mutes the effects.
 
 **Add event** schedules an effect during travel and activates it even when starting from Off. Drag its block below the timeline or use the start and duration fields. Events scale with the loop. **Events only** silences the continuous mix. Up to 12 events can overlap. Events on a hold have no effect.
 
@@ -134,3 +147,5 @@ Effects start off. Open **Experimental** to see six thumbnails rendered from you
 ## Checks
 
 Run `npm run check` and `npm test` from this directory. The tests include real MP4, WebM and GIF encoding and decoding with the local executables.
+
+For the optional UI check, run `node --test tests/inspector.browser.cjs` with Playwright available to Node and Chrome installed. It uses the built-in images and a temporary local server. It checks tab navigation, scroll positions, mask editing, the method picker and opening event controls from the timeline.
