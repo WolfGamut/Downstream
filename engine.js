@@ -2,12 +2,16 @@
   'use strict';
   const clamp = (x, min = 0, max = 1) => Math.min(max, Math.max(min, x));
   const smooth = x => x * x * (3 - 2 * x);
-  function exportDimensions(width,height,mode) {
-    const limit={original:Infinity,uhd:3840,hd:1920,preview:960}[mode];
+  // GIF delays are integer hundredths of a second. These rates divide 100
+  // evenly, with at least two hundredths per frame for browser playback.
+  const EXPORT_FPS={video:[24,30,60],gif:[10,20,25,50]};
+  function exportDimensions(width,height,mode,format='mp4') {
+    const limit={original:Infinity,uhd:3840,hd:1920,preview:960,small:640,tiny:320}[mode];
     if(!Number.isInteger(width)||!Number.isInteger(height)||width<2||height<2||limit===undefined)throw new Error('Invalid source dimensions or export size.');
     const scale=Math.min(1,limit/Math.max(width,height));
     const w=Math.max(2,Math.round(width*scale)),h=Math.max(2,Math.round(height*scale));
-    return {width:w,height:h,encodedWidth:w+w%2,encodedHeight:h+h%2};
+    const pad=format!=='gif';
+    return {width:w,height:h,encodedWidth:pad?w+w%2:w,encodedHeight:pad?h+h%2:h};
   }
   const EASING_SAMPLES = 2048;
   const EASING_PRESETS = {
@@ -1350,7 +1354,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, gravityTime, peakAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, gravityTime, peakAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions, EXPORT_FPS,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

@@ -9,7 +9,7 @@ const {promisify}=require('node:util');
 const run=promisify(execFile);
 const {createServer}=require('../server.cjs');
 const {validateExport}=require('../export-service.cjs');
-const {exportDimensions}=require('../engine.js');
+const {exportDimensions,EXPORT_FPS}=require('../engine.js');
 const root=path.join(__dirname,'..');
 const base={width:64,height:48,fps:24,frames:6,format:'mp4',quality:'high'};
 
@@ -19,10 +19,23 @@ test('original dimensions stay exact; video padding and smaller output preserve 
   assert.equal(exportDimensions(6000,4000,'uhd').width,3840);
   assert.deepEqual(exportDimensions(300,200,'hd'),{width:300,height:200,encodedWidth:300,encodedHeight:200});
 });
-test('export validation rejects invalid sizes, arbitrary formats, and excessive frame counts',()=>{
-  for(const patch of [{width:0},{width:1.5},{height:20000},{width:12000,height:12000},{fps:1000},{frames:0},{frames:1441},{format:'../../anything'},{quality:'-vf'}])assert.throws(()=>validateExport({...base,...patch}));
+test('GIF preserves odd dimensions and uses rates with exact centisecond delays',()=>{
+  assert.deepEqual(exportDimensions(601,399,'original','gif'),{width:601,height:399,encodedWidth:601,encodedHeight:399});
+  assert.deepEqual(exportDimensions(960,640,'small','gif'),{width:640,height:427,encodedWidth:640,encodedHeight:427});
+  assert.deepEqual(exportDimensions(2000,3000,'tiny','gif'),{width:213,height:320,encodedWidth:213,encodedHeight:320});
+  assert.equal(exportDimensions(201,148,'small','gif').width,201);
+  for(const fps of EXPORT_FPS.gif){
+    assert.ok(Number.isInteger(100/fps)&&100/fps>=2);
+    assert.equal(validateExport({...base,format:'gif',fps}).fps,fps);
+    assert.throws(()=>validateExport({...base,format:'gif',fps,frames:60*fps+1}));
+    assert.throws(()=>validateExport({...base,fps}));
+  }
+  for(const fps of EXPORT_FPS.video)assert.throws(()=>validateExport({...base,format:'gif',fps}));
 });
-test('local encoder produces actual MP4/WebM, preserves frame count, rejects cross-site access, and cleans cancellation',async t=>{
+test('export validation rejects invalid sizes, arbitrary formats, and excessive frame counts',()=>{
+  for(const patch of [{width:0},{width:1.5},{height:20000},{width:12000,height:12000},{fps:1000},{frames:0},{frames:1441},{format:'../../anything'},{format:['gif'],fps:20},{format:'constructor'},{quality:'-vf'}])assert.throws(()=>validateExport({...base,...patch}));
+});
+test('local encoder produces MP4, WebM and looping GIF, preserves frame count, rejects cross-site access, and cleans cancellation',async t=>{
   const server=createServer();
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   t.after(async()=>{await server.exports.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
@@ -40,8 +53,10 @@ test('local encoder produces actual MP4/WebM, preserves frame count, rejects cro
   const ffprobe=path.join(root,'tools',manifest.directory,'bin','ffprobe.exe');
   const ffmpeg=path.join(root,'tools',manifest.directory,'bin','ffmpeg.exe');
   await fs.mkdir(path.join(root,'artifacts'),{recursive:true});
-  for(const format of ['mp4','webm']){
-    const config={...base,width:65,height:49,format};
+  const gifs=EXPORT_FPS.gif.map(fps=>({format:'gif',fps,quality:fps===10?'standard':'high'}));
+  for(const options of [{format:'mp4'},{format:'webm'},...gifs]){
+    const config={...base,width:65,height:49,...options};
+    const {format,fps}=config,gif=format==='gif';
     const started=await call('',{method:'POST',body:JSON.stringify(config)});assert.equal(started.status,201);
     const {id}=await started.json();
     assert.equal((await call(`/${id}/finish`,{method:'POST'})).status,409);
@@ -52,7 +67,11 @@ test('local encoder produces actual MP4/WebM, preserves frame count, rejects cro
       pixels[i]=y<config.height/2?10:240;pixels[i+1]=40;pixels[i+2]=y<config.height/2?240:10;pixels[i+3]=255;
     }
     assert.equal((await call(`/${id}/frame/1`,{method:'POST',body:pixels,headers:{'Content-Type':'application/octet-stream'}})).status,409);
-    for(let i=0;i<config.frames;i++)assert.equal((await call(`/${id}/frame/${i}`,{method:'POST',body:pixels,headers:{'Content-Type':'application/octet-stream'}})).status,200);
+    for(let i=0;i<config.frames;i++){
+      // Hold the two-color image, then introduce a color absent from its palette.
+      if(gif&&i===3)for(let j=0;j<pixels.length;j+=4)pixels.set([30,220,45,255],j);
+      assert.equal((await call(`/${id}/frame/${i}`,{method:'POST',body:pixels,headers:{'Content-Type':'application/octet-stream'}})).status,200);
+    }
     assert.equal((await call(`/${id}/finish`,{method:'POST'})).status,200);
     let status;
     for(let i=0;i<200;i++){
@@ -62,14 +81,28 @@ test('local encoder produces actual MP4/WebM, preserves frame count, rejects cro
     }
     assert.equal(status.state,'ready',status.error);
     const file=path.join(root,'artifacts',`encoder-check.${format}`);
-    await fs.writeFile(file,Buffer.from(await (await call(`/${id}/file`)).arrayBuffer()));
+    const response=await call(`/${id}/file`);
+    assert.equal(response.headers.get('content-type'),gif?'image/gif':'video/'+format);
+    assert.ok(response.headers.get('content-disposition').endsWith('.'+format+'"'));
+    const bytes=Buffer.from(await response.arrayBuffer());
+    if(gif){
+      assert.equal(bytes.toString('ascii',0,6),'GIF89a');
+      assert.ok(bytes.includes(Buffer.from('NETSCAPE2.0\x03\x01\x00\x00\x00','binary')),'loop forever');
+    }
+    await fs.writeFile(file,bytes);
     const {stdout}=await run(ffprobe,['-v','error','-count_frames','-select_streams','v:0','-show_entries','stream=codec_name,width,height,nb_read_frames,r_frame_rate:format=duration','-of','json',file],{windowsHide:true});
     const probe=JSON.parse(stdout),stream=probe.streams[0];
-    assert.equal(stream.codec_name,format==='mp4'?'h264':'vp9');
-    assert.equal(stream.width,66);assert.equal(stream.height,50);assert.equal(Number(stream.nb_read_frames),config.frames);
-    assert.equal(stream.r_frame_rate,'24/1');assert.ok(Math.abs(Number(probe.format.duration)-.25)<.05);
-    const decoded=await run(ffmpeg,['-v','error','-i',file,'-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{encoding:'buffer',windowsHide:true,maxBuffer:1024*1024});
-    const top=(10*66+10)*3,bottom=(38*66+10)*3;
+    assert.equal(stream.codec_name,{mp4:'h264',webm:'vp9',gif:'gif'}[format]);
+    assert.equal(stream.width,gif?65:66);assert.equal(stream.height,gif?49:50);assert.equal(Number(stream.nb_read_frames),config.frames);
+    assert.equal(stream.r_frame_rate,fps+'/1');assert.ok(Math.abs(Number(probe.format.duration)-config.frames/fps)<.01);
+    const decoded=await run(ffmpeg,['-v','error','-i',file,'-fps_mode','passthrough','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{encoding:'buffer',windowsHide:true,maxBuffer:1024*1024});
+    const top=(10*stream.width+10)*3,bottom=(38*stream.width+10)*3;
+    if(gif){
+      const stride=stream.width*stream.height*3;
+      assert.equal(decoded.stdout.length,stride*config.frames);
+      assert.deepEqual(decoded.stdout.subarray(0,stride),decoded.stdout.subarray(stride,stride*2));
+      assert.ok(decoded.stdout[stride*5+top+1]>200,'the last frame uses the new palette');
+    }
     assert.ok(decoded.stdout[top]>200&&decoded.stdout[top+2]<50,'top should be red after vertical flip');
     assert.ok(decoded.stdout[bottom+2]>200&&decoded.stdout[bottom]<50,'bottom should be blue after vertical flip');
     assert.equal((await call(`/${id}`,{method:'DELETE'})).status,200);

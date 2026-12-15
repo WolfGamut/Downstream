@@ -1,4 +1,4 @@
-# Downstream Dev 0.7.1
+# Downstream Dev 0.7.2
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -56,7 +56,7 @@ Migration uses the sort direction and width. Adjacent strands influence the timi
 
 **Transition curve** controls the whole trip. With independent timing, **Peak time** places the strongest stretch, **Linger** holds that frame and **Arrival curve** controls the rest of the trip. Keep Linger at 0% for continuous motion. Use **Compare** to see a simple blend of both photos. Reconstruction edits saved in 0.6.0 open with Original. Earlier tile sizes map to Locality and the old Resemblance value is retired.
 
-**Render preview** builds both legs locally at about 24 fps and starts playback. Scrub to review, then choose **Clear preview** to return to live rendering. Edits discard the cache. The cached frames use up to 160 MiB and scale down for longer loops. **Save frame** uses the live preview resolution and **Export video** recalculates each frame at the requested size. Cached frames stay out of project files.
+**Render preview** builds both legs locally at about 24 fps and starts playback. Scrub to review, then choose **Clear preview** to return to live rendering. Edits discard the cache. The cached frames use up to 160 MiB and scale down for longer loops. **Save frame** uses the live preview resolution and **Export** recalculates each frame at the requested size. Cached frames stay out of project files.
 
 The match is approximate. Distinct shapes can break up when several regions share a color. Each eligible source address occurs once per Reconstruction frame before masks and effects. Neighboring pixels can trade places when paths cross. Gravity and Reconstruction can skip frames during live playback. At large export sizes both need extra memory. Choose a smaller size if the full-size job runs out of memory.
 
@@ -98,7 +98,7 @@ The percentages are relative to image height. A range of **8–30%** gives neigh
 
 Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo on the Pixel sort row cover those settings with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
-In Classic, brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and videos.
+In Classic, brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and animations.
 
 **Pick A** or **Pick B** shows the clean fitted image. Click the preview to sample a color or press Escape to cancel. **Tolerance** ranges from an exact RGB match to every color. **Min saturation** excludes grays and muted tones. Colors sampled from a downscaled preview can differ from the original pixels, so adjust tolerance for full-size exports.
 
@@ -123,11 +123,13 @@ Effects start off. Open **Experimental** to see six thumbnails rendered from you
 ## Export
 
 - **Save frame** downloads a PNG at preview resolution, up to 960 pixels on the long edge.
-- **Export video** defaults to MP4 with H.264 at image A's original resolution. WebM with VP9, 24/30/60 fps, two quality levels and smaller dimensions are available. Odd image sizes are padded by one pixel as needed for encoding.
+- **Export** defaults to MP4 with H.264 at image A's original resolution. MP4 and WebM (VP9) support 24, 30 or 60 fps. They pad odd dimensions by one pixel as needed.
+- **Export → Format → GIF** repeats the full animation indefinitely, including the holds and both transitions for two images. It starts at 20 fps with the long side capped at 640 px. Choose 10, 20, 25 or 50 fps. **Original photo** keeps the exact dimensions, including odd widths and heights.
+- GIF **High** uses up to 256 palette entries per frame with ordered dithering. **Smaller** uses up to 128 without dithering. For smaller files, try 320 px or 10 fps. The editor remembers GIF and video choices separately until you reload.
 - Export regenerates the sort at the requested size and renders every frame. The preview fits the window, so a preview pixel can span several screen pixels. Larger exports have more columns at the same sort width, and can look finer than the preview. Contours are traced again at export resolution, so their exact paths can change. They need one extra four-byte texture per pixel per photo. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
-- The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary videos. A fresh Git checkout needs the same verified distribution in the tools folder.
+- The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary exports. A fresh Git checkout needs the same verified distribution in the tools folder.
 - Export uses a same-origin loopback service with a session token. Temporary files in `.exports/` are removed after completion or cancellation. Abandoned jobs expire after 15 minutes while the server is running. Abrupt shutdowns can leave files behind.
 
 ## Checks
 
-Run `npm run check` and `npm test` from this directory. The tests include real MP4 and WebM encoding and decoding with the local executables.
+Run `npm run check` and `npm test` from this directory. The tests include real MP4, WebM and GIF encoding and decoding with the local executables.

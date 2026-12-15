@@ -462,6 +462,9 @@ body.exporting .workspace {
   .metadata { font-size:10px }
 }
 @media(max-width:490px){
+  .export-options { min-width:0 }
+  .export-options-row { display:block }
+  .export-options select { min-width:0; max-width:60% }
   .metadata #stageLabel { display:none }
   .preview-actions:has(#setFocus:not([hidden])) #resolution { display:none }
   .preview-actions .icon:not(.expand) { width:14px }

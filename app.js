@@ -2281,10 +2281,28 @@
   };
   let resumeAfterDialog=false,encoderInfo=null,encoderCheck=0;
   const pauseTask=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  // Keep GIF's smaller defaults and the user's video choices independent.
+  const exportPrefs={
+    video:{size:'original',fps:30,quality:'high'},
+    gif:{size:'small',fps:20,quality:'high'}
+  };
+  let exportKind;
+  function selectExportFormat(){
+    const kind=$('exportFormat').value==='gif'?'gif':'video';
+    if(kind===exportKind)return;
+    exportKind=kind;
+    const prefs=exportPrefs[kind];
+    $('exportFps').replaceChildren(...FlowEngine.EXPORT_FPS[kind].map(rate=>new Option(rate+' fps',rate)));
+    $('exportFps').value=prefs.fps;
+    $('exportSize').value=prefs.size;
+    $('exportQuality').value=prefs.quality;
+    $('exportQuality').options[1].textContent=kind==='gif'?'Smaller':'Standard';
+    $('exportQuality').title=kind==='gif'?'High uses 256 colors and dithering. Smaller uses 128 colors without dithering.':'';
+  }
   function exportConfig(){
-    const source=state.images[0],fps=Number($('exportFps').value);
-    return {...exportDimensions(source.naturalWidth||source.width,source.naturalHeight||source.height,$('exportSize').value),
-      fps,frames:Math.max(1,Math.round(total()*fps)),format:$('exportFormat').value,quality:$('exportQuality').value};
+    const source=state.images[0],fps=Number($('exportFps').value),format=$('exportFormat').value;
+    return {...exportDimensions(source.naturalWidth||source.width,source.naturalHeight||source.height,$('exportSize').value,format),
+      fps,frames:Math.max(1,Math.round(total()*fps)),format,quality:$('exportQuality').value};
   }
   function checkRenderSize(config){
     const max=gl.getParameter(gl.MAX_TEXTURE_SIZE),view=gl.getParameter(gl.MAX_VIEWPORT_DIMS),renderbuffer=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
@@ -2293,11 +2311,17 @@
   }
   function updateExportOptions(){
     try {
-      const c=exportConfig();checkRenderSize(c);
+      selectExportFormat();
+      const c=exportConfig();
+      exportPrefs[exportKind]={size:$('exportSize').value,fps:c.fps,quality:c.quality};
+      $('startExport').textContent=`Export ${c.format.toUpperCase()}`;
+      checkRenderSize(c);
       $('exportSpec').textContent=`${c.encodedWidth} × ${c.encodedHeight}  /  ${c.fps} fps  /  ${(c.frames/c.fps).toFixed(2)} s  /  ${c.frames} frames`;
       const source=state.images[0],w=source.naturalWidth||source.width,h=source.naturalHeight||source.height;
-      $('exportSizeHelp').textContent=`Source: ${w} × ${h}.${state.two?' B is center-cropped.':''}${c.width!==c.encodedWidth||c.height!==c.encodedHeight?' Odd dimensions are padded by 1 px.':''}`;
-      $('startExport').textContent=`Export ${c.format.toUpperCase()}`;
+      const largeGif=c.format==='gif'&&c.width*c.height*c.frames>100000000;
+      $('exportSizeHelp').textContent=`Source ${w} × ${h}.${state.two?' B is center-cropped.':''}`+
+        (c.width!==c.encodedWidth||c.height!==c.encodedHeight?' Odd dimensions are padded by 1 px.':'')+
+        (largeGif?' For a smaller GIF, lower the resolution or frame rate.':'');
       $('startExport').disabled=!encoderInfo?.available;
       if(encoderInfo?.available){$('exportStatus').textContent='Encoder ready';$('exportStatus').title=`FFmpeg ${encoderInfo.version} · executable hash verified`;}
     }catch(error){$('startExport').disabled=true;$('exportStatus').textContent=error.message;}

@@ -5,6 +5,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { cpus } = require('node:os');
+const { EXPORT_FPS } = require('./engine.js');
+const mediaTypes = {mp4:'video/mp4', webm:'video/webm', gif:'image/gif'};
 
 function fail(message, status = 400) { return Object.assign(new Error(message), { status }); }
 function validateExport(value) {
@@ -12,19 +14,33 @@ function validateExport(value) {
   const { width, height, fps, frames, format, quality } = value;
   if (![width,height,frames].every(Number.isInteger) || width < 2 || height < 2 || width > 16384 || height > 16384 || width*height > 100000000)
     throw fail('Choose a frame size between 2 and 16,384 pixels per side, under 100 megapixels.');
-  if (![24,30,60].includes(fps) || frames < 1 || frames > fps*60) throw fail('Choose 24, 30, or 60 fps and a loop of at most 60 seconds.');
-  if (!['mp4','webm'].includes(format) || !['high','standard'].includes(quality)) throw fail('Unsupported export format or quality.');
+  if (typeof format!=='string' || !Object.hasOwn(mediaTypes,format) || !['high','standard'].includes(quality)) throw fail('Unsupported export format or quality.');
+  const rates=EXPORT_FPS[format==='gif'?'gif':'video'];
+  if (!rates.includes(fps) || frames < 1 || frames > fps*60) throw fail('Choose a supported frame rate and a loop of at most 60 seconds.');
   return { width, height, fps, frames, format, quality };
 }
 function encoderArgs(config, file) {
   const { width,height,fps,frames,format,quality } = config;
-  // readPixels gives bottom-up RGBA. Pad odd sides instead of stretching the photo.
+  // WebGL readPixels gives bottom-up RGBA for every format.
   const args = ['-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pixel_format','rgba',
     '-video_size',`${width}x${height}`,'-framerate',String(fps),'-i','pipe:0','-an',
-    '-filter_threads','2','-vf','vflip,pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0','-pix_fmt','yuv420p',
-    '-threads',String(Math.max(1,Math.min(8,cpus().length)))];
-  if (format === 'mp4') args.push('-c:v','libx264','-preset','fast','-crf',quality==='high'?'18':'22','-movflags','+faststart');
-  else args.push('-c:v','libvpx-vp9','-deadline','good','-cpu-used','4','-row-mt','1','-crf',quality==='high'?'26':'32','-b:v','0');
+    '-filter_threads','2'];
+  if (format === 'gif') {
+    // A palette per frame keeps the pipe streaming even for long loops and
+    // adapts to both photos. Ordered dithering stays fixed in screen space.
+    const colors=quality==='high'?256:128;
+    const dither=quality==='high'?'bayer:bayer_scale=3':'none';
+    const filter='vflip,split[frames][colors];'+
+      `[colors]palettegen=stats_mode=single:max_colors=${colors}[palette];`+
+      `[frames][palette]paletteuse=new=1:dither=${dither}`;
+    args.push('-vf',filter,'-c:v','gif','-loop','0','-final_delay',String(100/fps));
+  } else {
+    // Pad odd sides for YUV 4:2:0 without stretching the photo.
+    args.push('-vf','vflip,pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0','-pix_fmt','yuv420p',
+      '-threads',String(Math.max(1,Math.min(8,cpus().length))));
+    if (format === 'mp4') args.push('-c:v','libx264','-preset','fast','-crf',quality==='high'?'18':'22','-movflags','+faststart');
+    else args.push('-c:v','libvpx-vp9','-deadline','good','-cpu-used','4','-row-mt','1','-crf',quality==='high'?'26':'32','-b:v','0');
+  }
   return [...args,'-frames:v',String(frames),'-progress','pipe:3','-f',format,file];
 }
 async function readBody(req, limit, exact = false) {
@@ -130,9 +146,9 @@ function createExportService(root) {
       job.state='encoding';job.process.stdin.end();json(res,200,status(job));return;
     }
     if (match[2]==='file' && req.method === 'GET') {
-      if(job.state!=='ready')throw fail(job.error||'The video is still encoding.',409);
+      if(job.state!=='ready')throw fail(job.error||'The export is still encoding.',409);
       const stat=await fsp.stat(job.file);
-      res.writeHead(200,{'Content-Type':job.config.format==='mp4'?'video/mp4':'video/webm','Content-Length':stat.size,'Cache-Control':'no-store','Content-Disposition':`attachment; filename="downstream-loop.${job.config.format}"`});
+      res.writeHead(200,{'Content-Type':mediaTypes[job.config.format],'Content-Length':stat.size,'Cache-Control':'no-store','Content-Disposition':`attachment; filename="downstream-loop.${job.config.format}"`});
       fs.createReadStream(job.file).on('error',()=>res.destroy()).pipe(res);return;
     }
     throw fail('Unsupported export request.',405);

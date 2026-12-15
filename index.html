@@ -16,7 +16,7 @@
     <div class="header-right">
       <button id="project" class="button quiet" title="Projects and variations" aria-label="Project"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 18V5h7l2 3h9v11H3z"/><path d="M3 11h18"/></svg><span>Project</span></button>
       <button id="saveFrame" class="button quiet" title="Save preview frame as PNG" aria-label="Save frame"><svg class="icon save" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.4"/><path d="m3 17 4-4 3 3 5-5 6 6"/></svg><span>Save frame</span></button>
-      <button id="export" class="button accent"><svg class="icon export" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Export video</button>
+      <button id="export" class="button accent" title="Export MP4, WebM or GIF"><svg class="icon export" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Export</button>
     </div>
   </header>
   <main class="workspace">
@@ -298,11 +298,14 @@
     <div class="dialog-actions"><button id="cancelPreview" class="button quiet">Cancel</button></div>
   </dialog>
   <dialog id="exportDialog">
-    <div class="dialog-heading"><h2>Export video</h2><button id="closeExport" class="icon-button" aria-label="Close export">×</button></div>
+    <div class="dialog-heading"><h2>Export animation</h2><button id="closeExport" class="icon-button" aria-label="Close export">×</button></div>
     <fieldset id="exportOptions" class="export-options">
-      <label class="select-field">Format<select id="exportFormat"><option value="mp4">MP4 · H.264</option><option value="webm">WebM · VP9</option></select></label>
-      <label class="select-field">Resolution<select id="exportSize"><option value="original">Original photo</option><option value="uhd">Up to 3840 px</option><option value="hd">Up to 1920 px</option><option value="preview">Preview · up to 960 px</option></select></label>
-      <div class="export-options-row"><label class="select-field">Frame rate<select id="exportFps"><option value="24">24 fps</option><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label><label class="select-field">Quality<select id="exportQuality"><option value="high">High</option><option value="standard">Standard</option></select></label></div>
+      <label class="select-field">Format<select id="exportFormat"><option value="mp4">MP4 · H.264</option><option value="webm">WebM · VP9</option><option value="gif">GIF · Loop</option></select></label>
+      <label class="select-field">Resolution<select id="exportSize"><option value="original">Original photo</option><option value="uhd">Up to 3840 px</option><option value="hd">Up to 1920 px</option><option value="preview">Up to 960 px</option><option value="small">Up to 640 px</option><option value="tiny">Up to 320 px</option></select></label>
+      <div class="export-options-row">
+        <label class="select-field">Frame rate<select id="exportFps"></select></label>
+        <label class="select-field">Quality<select id="exportQuality"><option value="high">High</option><option value="standard">Standard</option></select></label>
+      </div>
     </fieldset>
     <div class="export-spec" id="exportSpec"></div><p id="exportSizeHelp" class="help"></p>
     <progress id="exportProgress" max="1" value="0" hidden></progress>

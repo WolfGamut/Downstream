@@ -2,7 +2,11 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.7.1
+## Current build · Dev 0.7.2
+
+**Export → Format → GIF** renders an infinitely repeating loop through the local FFmpeg encoder. The default is 640 px on the long side at 20 fps. The encoder builds a palette per frame so a second photo can introduce new colors. GIF keeps odd dimensions. GIF and video settings are independent.
+
+### Classic
 
 Classic has a separate **Stagger seed** below Column stagger. Shuffle changes both the individual delays and the smooth wave used by Follow contours. Seed 0 keeps the original timing for older projects. Changing this seed leaves the sort order, streak lengths and glitch settings intact.
 
@@ -58,7 +62,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 - [x] Restore the original composition and downward movement. Use Soft, Classic and Strong, with distortion, length, width and stagger on the main panel.
 - [x] Make width literal in the preview and export. At 1 px, sort and stagger each column independently. The earlier prototype staggered five columns together. The corrected baseline is `f942ceb`.
 - [x] Fit portrait and landscape images, separate clean holds from travel, support two image drops, editable easing, 1:1, Peak, Compare, eligible pixels, sorting history and per-control reset.
-- [x] Keep masks, animated events, original-size MP4, WebM and preview PNG. Render every video frame at a deterministic time.
+- [x] Keep masks, animated events, original-size MP4, WebM, looping GIF and preview PNG. Render every frame at a deterministic time.
 
 ### 2 · Direct the sort
 
