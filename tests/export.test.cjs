@@ -8,7 +8,7 @@ const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const run=promisify(execFile);
 const {createServer}=require('../server.cjs');
-const {validateExport}=require('../export-service.cjs');
+const {validateExport,clearGifFrames}=require('../export-service.cjs');
 const {exportDimensions,EXPORT_FPS}=require('../engine.js');
 const root=path.join(__dirname,'..');
 const base={width:64,height:48,fps:24,frames:6,format:'mp4',quality:'high'};
@@ -35,6 +35,24 @@ test('GIF preserves odd dimensions and uses rates with exact centisecond delays'
 test('export validation rejects invalid sizes, arbitrary formats, and excessive frame counts',()=>{
   for(const patch of [{width:0},{width:1.5},{height:20000},{width:12000,height:12000},{fps:1000},{frames:0},{frames:1441},{format:'../../anything'},{format:['gif'],fps:20},{format:'constructor'},{quality:'-vf'}])assert.throws(()=>validateExport({...base,...patch}));
 });
+test('transparency is opt-in on the encoder and restricted to GIF',()=>{
+  assert.equal(validateExport(base).transparent,false);
+  assert.throws(()=>validateExport({...base,transparent:true}));
+  const gif={...base,format:'gif',fps:20};
+  assert.throws(()=>validateExport({...gif,transparent:'true'}));
+  assert.equal(validateExport({...gif,transparent:true}).transparent,true);
+});
+test('GIF disposal handles split headers and skips identical bytes inside palette and image blocks',async()=>{
+  const marker=[0x21,0xf9,4,5,2,0,1,0];
+  const bytes=Buffer.from([...Buffer.from('GIF89a'),1,0,1,0,0x81,0,0,
+    ...marker,0,1,2,3, ...marker,0x2c,0,0,0,0,1,0,1,0,0,2,8,...marker,0,0x3b]);
+  const expected=Buffer.from(bytes);
+  expected[28]=9;
+  const result=[];
+  for await(const chunk of clearGifFrames(Array.from(bytes,b=>Buffer.from([b]))))result.push(chunk);
+  assert.deepEqual(Buffer.concat(result),expected);
+  await assert.rejects(async()=>{for await(const _ of clearGifFrames([bytes.subarray(0,-1)])){}},/Incomplete GIF/);
+});
 test('local encoder produces MP4, WebM and looping GIF, preserves frame count, rejects cross-site access, and cleans cancellation',async t=>{
   const server=createServer();
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -54,6 +72,7 @@ test('local encoder produces MP4, WebM and looping GIF, preserves frame count, r
   const ffmpeg=path.join(root,'tools',manifest.directory,'bin','ffmpeg.exe');
   await fs.mkdir(path.join(root,'artifacts'),{recursive:true});
   const gifs=EXPORT_FPS.gif.map(fps=>({format:'gif',fps,quality:fps===10?'standard':'high'}));
+  for(const quality of ['high','standard'])gifs.push({format:'gif',fps:20,transparent:true,quality});
   for(const options of [{format:'mp4'},{format:'webm'},...gifs]){
     const config={...base,width:65,height:49,...options};
     const {format,fps}=config,gif=format==='gif';
@@ -70,6 +89,14 @@ test('local encoder produces MP4, WebM and looping GIF, preserves frame count, r
     for(let i=0;i<config.frames;i++){
       // Hold the two-color image, then introduce a color absent from its palette.
       if(gif&&i===3)for(let j=0;j<pixels.length;j+=4)pixels.set([30,220,45,255],j);
+      if(config.transparent&&(i===2||i===4||i===5)){
+        // Cover, uncover and move the shape after a completely opaque frame.
+        for(let j=0;j<pixels.length;j+=4){
+          const x=(j/4)%config.width;
+          const visible=i===2?x>=32:i===5&&x<20;
+          pixels.set(visible?[30,220,45,255]:[0,0,0,0],j);
+        }
+      }
       assert.equal((await call(`/${id}/frame/${i}`,{method:'POST',body:pixels,headers:{'Content-Type':'application/octet-stream'}})).status,200);
     }
     assert.equal((await call(`/${id}/finish`,{method:'POST'})).status,200);
@@ -102,6 +129,14 @@ test('local encoder produces MP4, WebM and looping GIF, preserves frame count, r
       assert.equal(decoded.stdout.length,stride*config.frames);
       assert.deepEqual(decoded.stdout.subarray(0,stride),decoded.stdout.subarray(stride,stride*2));
       assert.ok(decoded.stdout[stride*5+top+1]>200,'the last frame uses the new palette');
+      if(config.transparent){
+        const rgba=await run(ffmpeg,['-v','error','-i',file,'-fps_mode','passthrough','-f','rawvideo','-pix_fmt','rgba','pipe:1'],{encoding:'buffer',windowsHide:true});
+        for(let f=0;f<6;f++)for(let x=0;x<config.width;x++){
+          const covered=f<2||f===3||(f===2&&x>=32)||(f===5&&x<20);
+          const offset=4*(config.width*(f*config.height+6)+x);
+          assert.equal(rgba.stdout[offset+3],covered?255:0,`frame ${f} column ${x}`);
+        }
+      }
     }
     assert.ok(decoded.stdout[top]>200&&decoded.stdout[top+2]<50,'top should be red after vertical flip');
     assert.ok(decoded.stdout[bottom+2]>200&&decoded.stdout[bottom]<50,'bottom should be blue after vertical flip');

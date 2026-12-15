@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { pipeline } = require('node:stream/promises');
 const { cpus } = require('node:os');
 const { EXPORT_FPS } = require('./engine.js');
 const mediaTypes = {mp4:'video/mp4', webm:'video/webm', gif:'image/gif'};
@@ -11,13 +12,14 @@ const mediaTypes = {mp4:'video/mp4', webm:'video/webm', gif:'image/gif'};
 function fail(message, status = 400) { return Object.assign(new Error(message), { status }); }
 function validateExport(value) {
   if(!value||typeof value!=='object'||Array.isArray(value))throw fail('Invalid export settings.');
-  const { width, height, fps, frames, format, quality } = value;
+  const { width, height, fps, frames, format, quality, transparent=false } = value;
+  if(typeof transparent!=='boolean'||(transparent&&format!=='gif'))throw fail('Transparency is only available for GIF.');
   if (![width,height,frames].every(Number.isInteger) || width < 2 || height < 2 || width > 16384 || height > 16384 || width*height > 100000000)
     throw fail('Choose a frame size between 2 and 16,384 pixels per side, under 100 megapixels.');
   if (typeof format!=='string' || !Object.hasOwn(mediaTypes,format) || !['high','standard'].includes(quality)) throw fail('Unsupported export format or quality.');
   const rates=EXPORT_FPS[format==='gif'?'gif':'video'];
   if (!rates.includes(fps) || frames < 1 || frames > fps*60) throw fail('Choose a supported frame rate and a loop of at most 60 seconds.');
-  return { width, height, fps, frames, format, quality };
+  return { width, height, fps, frames, format, quality, transparent };
 }
 function encoderArgs(config, file) {
   const { width,height,fps,frames,format,quality } = config;
@@ -34,6 +36,8 @@ function encoderArgs(config, file) {
       `[colors]palettegen=stats_mode=single:max_colors=${colors}[palette];`+
       `[frames][palette]paletteuse=new=1:dither=${dither}`;
     args.push('-vf',filter,'-c:v','gif','-loop','0','-final_delay',String(100/fps));
+    // Each transparent frame needs a fresh canvas and a complete local palette.
+    if(config.transparent)args.push('-gifflags','0','-global_palette','0');
   } else {
     // Pad odd sides for YUV 4:2:0 without stretching the photo.
     args.push('-vf','vflip,pad=ceil(iw/2)*2:ceil(ih/2)*2:0:0','-pix_fmt','yuv420p',
@@ -42,6 +46,45 @@ function encoderArgs(config, file) {
     else args.push('-c:v','libvpx-vp9','-deadline','good','-cpu-used','4','-row-mt','1','-crf',quality==='high'?'26':'32','-b:v','0');
   }
   return [...args,'-frames:v',String(frames),'-progress','pipe:3','-f',format,file];
+}
+// FFmpeg leaves fully opaque frames in place. If the next frame has holes,
+// those holes would show the previous image. Set GIF disposal to "restore to
+// background" (2) on every full frame, preserving its transparency flag.
+// Walk block lengths so compressed pixels and palette bytes are never edited.
+async function* clearGifFrames(chunks) {
+  let state='screen',skip=10;
+  const paletteSize=flags=>flags&128?3*(2<<(flags&7)):0;
+  for await(const chunk of chunks){
+    let i=0;
+    while(i<chunk.length){
+      if(skip){
+        const count=Math.min(skip,chunk.length-i);
+        i+=count;skip-=count;continue;
+      }
+      const byte=chunk[i++];
+      switch(state){
+        case 'screen':skip=2+paletteSize(byte);state='block';break;
+        case 'block':
+          if(byte===0x21)state='extension';
+          else if(byte===0x2c){skip=8;state='image';}
+          else if(byte===0x3b)state='end';
+          else throw new Error('Invalid GIF block.');
+          break;
+        case 'extension':
+          if(byte===0xf9){skip=1;state='control';}
+          else state='size';
+          break;
+        case 'control':
+          chunk[i-1]=(byte&~0x1c)|8;
+          skip=4;state='block';break;
+        case 'image':skip=paletteSize(byte)+1;state='size';break;
+        case 'size':if(byte)skip=byte;else state='block';break;
+        case 'end':throw new Error('Unexpected bytes after GIF trailer.');
+      }
+    }
+    yield chunk;
+  }
+  if(state!=='end')throw new Error('Incomplete GIF.');
 }
 async function readBody(req, limit, exact = false) {
   const announced = Number(req.headers['content-length']);
@@ -149,10 +192,13 @@ function createExportService(root) {
       if(job.state!=='ready')throw fail(job.error||'The export is still encoding.',409);
       const stat=await fsp.stat(job.file);
       res.writeHead(200,{'Content-Type':mediaTypes[job.config.format],'Content-Length':stat.size,'Cache-Control':'no-store','Content-Disposition':`attachment; filename="downstream-loop.${job.config.format}"`});
-      fs.createReadStream(job.file).on('error',()=>res.destroy()).pipe(res);return;
+      const file=fs.createReadStream(job.file);
+      if(job.config.transparent)await pipeline(file,clearGifFrames,res);
+      else await pipeline(file,res);
+      return;
     }
     throw fail('Unsupported export request.',405);
   }
   return {handle,ready,async close(){clearInterval(reaper);await Promise.all([...jobs.values()].map(remove));}};
 }
-module.exports = {createExportService,validateExport,encoderArgs,json};
+module.exports = {createExportService,validateExport,encoderArgs,clearGifFrames,json};

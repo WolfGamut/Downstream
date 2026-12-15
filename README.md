@@ -1,4 +1,4 @@
-# Downstream Dev 0.7.2
+# Downstream Dev 0.7.3
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -125,6 +125,7 @@ Effects start off. Open **Experimental** to see six thumbnails rendered from you
 - **Save frame** downloads a PNG at preview resolution, up to 960 pixels on the long edge.
 - **Export** defaults to MP4 with H.264 at image A's original resolution. MP4 and WebM (VP9) support 24, 30 or 60 fps. They pad odd dimensions by one pixel as needed.
 - **Export → Format → GIF** repeats the full animation indefinitely, including the holds and both transitions for two images. It starts at 20 fps with the long side capped at 640 px. Choose 10, 20, 25 or 50 fps. **Original photo** keeps the exact dimensions, including odd widths and heights.
+- **Preserve transparency** is on by default for GIF. Start with a PNG or WebP that has transparent areas. Pixels below 50% opacity become transparent. All others become opaque. The preview still shows the dark background. Turn this option off to include that background in the GIF. Opaque photos keep their backgrounds.
 - GIF **High** uses up to 256 palette entries per frame with ordered dithering. **Smaller** uses up to 128 without dithering. For smaller files, try 320 px or 10 fps. The editor remembers GIF and video choices separately until you reload.
 - Export regenerates the sort at the requested size and renders every frame. The preview fits the window, so a preview pixel can span several screen pixels. Larger exports have more columns at the same sort width, and can look finer than the preview. Contours are traced again at export resolution, so their exact paths can change. They need one extra four-byte texture per pixel per photo. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
 - The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary exports. A fresh Git checkout needs the same verified distribution in the tools folder.

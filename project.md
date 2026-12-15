@@ -2,9 +2,11 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.7.2
+## Current build · Dev 0.7.3
 
 **Export → Format → GIF** renders an infinitely repeating loop through the local FFmpeg encoder. The default is 640 px on the long side at 20 fps. The encoder builds a palette per frame so a second photo can introduce new colors. GIF keeps odd dimensions. GIF and video settings are independent.
+
+**Preserve transparency** follows source opacity through sorting and motion. Pixels below 50% opacity become transparent in the final GIF. Each transparent GIF frame clears before the next one displays, including after an opaque hold. The preview and video exports keep the dark background.
 
 ### Classic
 

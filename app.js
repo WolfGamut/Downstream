@@ -5,7 +5,7 @@
   const { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, peakAmount, transportTime, clamp, timeline, distortionWindow, distortionAt, buildSort, buildFeatures, fittedRect, effectValues, exportDimensions, EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventWindow, eventLanes, seededNoise } = FlowEngine;
   const canvas = $('preview');
-  const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, preserveDrawingBuffer: true });
+  const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true });
   if (!gl) {
     $('status').textContent = 'WebGL 2 is unavailable. Open Downstream Dev in a browser with hardware acceleration enabled.';
     $('play').disabled = $('export').disabled = true;
@@ -42,7 +42,7 @@
     uniform vec2 strandDirection;
     uniform float strandWidth, colorSpread, colorBlending;
     uniform float contourAmount;
-    uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent;
+    uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent,keepAlpha;
     uniform vec2 peakWindow;
     uniform float movementDelay;
     uniform vec2 size, focusPoint;
@@ -116,9 +116,21 @@
     }
     vec2 mirrorUV(vec2 coordinate) { return 1.0-abs(mod(coordinate,2.0)-1.0); }
     const vec3 lumaWeights=vec3(.2126,.7152,.0722);
-    vec3 photo(vec2 coord,bool arriving) {
+    const vec3 matte=vec3(.13,.135,.15);
+    // Mix coverage with the same weights and coordinates as the colors.
+    // Premultiplication keeps the preview matte out of transparent edges.
+    vec4 photo(vec2 coord,bool arriving) {
       vec4 pixel=arriving?texture(imageB,coord):texture(imageA,coord);
-      return mix(vec3(.13,.135,.15),pixel.rgb,pixel.a);
+      if(keepAlpha)return vec4(pixel.rgb*pixel.a,pixel.a);
+      return vec4(mix(matte,pixel.rgb,pixel.a),1.0);
+    }
+    vec3 onMatte(vec4 pixel) {
+      return pixel.rgb+matte*(1.0-pixel.a);
+    }
+    vec4 outputPixel(vec4 pixel) {
+      if(!keepAlpha)return vec4(pixel.rgb,1.0);
+      if(pixel.a<.5)return vec4(0.0);
+      return vec4(pixel.rgb/pixel.a,1.0);
     }
     vec4 features(vec2 coord,bool arriving) {
       return arriving?texture(fieldB,coord):texture(fieldA,coord);
@@ -129,7 +141,7 @@
       return .5+.5*smoothstep(peakWindow.y,1.0,p);
     }
     // Follow both tiles, without band delays, to get an uninterrupted profile.
-    vec3 conveyor(vec2 q,float p) {
+    vec4 conveyor(vec2 q,float p) {
       if(method==3)return mix(photo(q,false),photo(q,true),pairTime(progress));
       if(gravityPair)return mix(photo(q,false),photo(q,true),gravityPhase(progress));
       return photo(vec2(q.x,fract(q.y-p)),q.y<p);
@@ -148,7 +160,7 @@
       }
       vec2 q=vec2(coord.x,fract(coord.y-p));
       if(scope==3)return features(q,coord.y<p).a;
-      float light=smoothstep(.27,.73,dot(conveyor(coord,p),lumaWeights));
+      float light=smoothstep(.27,.73,dot(onMatte(conveyor(coord,p)),lumaWeights));
       return scope==4?light:1.0-light;
     }
     // At each row BA maps photo column -> lane. RG maps lane -> photo
@@ -210,7 +222,7 @@
     }
     // The two images settle separately. A ragged front follows the fall
     // paths and reveals the incoming sort before it finishes rebuilding.
-    vec3 rebuildGravity(vec2 q,float p){
+    vec4 rebuildGravity(vec2 q,float p){
       vec2 a=gravitySource(mapA,q),b=gravitySource(mapB,q);
       float t=gravityPhase(p);
       float depth=.5+dot(q-.5,strandDirection);
@@ -230,7 +242,7 @@
       return mix(photo(a,false),photo(b,true),mix(t,k,strength));
     }
     // A plain sort path is also the base under the spatial mask.
-    vec3 flowSample(vec2 coordinate, float phase, float offsetAmount) {
+    vec4 flowSample(vec2 coordinate, float phase, float offsetAmount) {
       coordinate = clamp(coordinate, vec2(0.5)/size, vec2(1.0)-vec2(0.5)/size);
       // Match buildMap's integer bands, including the partial band at the right.
       float stride = sortWidth + sortGap;
@@ -259,13 +271,13 @@
         vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
         vec4 pair=floor(texture(pathA,source)*255.0+.5);
         vec2 target=(mod(pair.rb,64.0)*256.0+pair.ga+.5)/size;
-        vec3 a=photo(source,false),b=photo(target,true);
+        vec4 a=photo(source,false),b=photo(target,true);
         float t=pairTime(p);
         if(colorSpread>=0.0){
           if(bytes.r<128.0)return mix(a,b,t);
           return mix(a,b,migration(coordinate,source,target,p,t));
         }
-        float start=.12+.45*(1.0-dot(b,lumaWeights));
+        float start=.12+.45*(1.0-dot(onMatte(b),lumaWeights));
         return mix(a,b,smoothstep(start,start+.31,t));
       }
       if(gravityPair)return rebuildGravity(coordinate,p);
@@ -309,14 +321,14 @@
       }
       return photo(sampleUV,arriving);
     }
-    vec3 flowSample(vec2 coordinate, float phase) {
+    vec4 flowSample(vec2 coordinate, float phase) {
       return flowSample(coordinate,phase,timeDisplace);
     }
     float laneNoise(float x){
       float i=floor(x);
       return mix(random(i),random(i+1.0),smoothstep(0.0,1.0,fract(x)));
     }
-    vec3 melt(vec3 base,vec2 coord,float travel,float t,float amount) {
+    vec4 melt(vec4 base,vec2 coord,float travel,float t,float amount) {
       float lane=coord.x*size.x/(pixelScale*lookScale);
       float speed=.12+.54*laneNoise(211.0+lane/31.0)+.34*laneNoise(831.0+lane/4.0);
       float filament=random(573.0+floor(lane));
@@ -332,9 +344,9 @@
       float wet=1.0-smoothstep(.70*extent,extent,distanceDown);
       float coverage=smoothstep(.05,.75,mod(packedG,64.0)/63.0)*wet;
       float from=mix(q.y,y,coverage);
-      vec3 ink=photo(vec2(q.x,from),coord.y<front);
-      ink*=.85+.25*filament+.18*pow(speed,4.0);
-      vec3 sheet=conveyor(coord,front);
+      vec4 ink=photo(vec2(q.x,from),coord.y<front);
+      ink.rgb*=.85+.25*filament+.18*pow(speed,4.0);
+      vec4 sheet=conveyor(coord,front);
       return mix(base,mix(sheet,ink,coverage),amount*(.85+.15*coverage));
     }
     vec2 twist(vec2 q,float t,float amount) {
@@ -380,7 +392,7 @@
         float r=row+float(i);
         float y=r*spacing;
         vec2 q=vec2(coord.x,fract(y));
-        vec3 c=photo(q,y<0.0);
+        vec3 c=photo(q,y<0.0).rgb;
         float light=features(q,y<0.0).b;
         float d=scan-r+light*7.6+.25*sin(light*17.0+coord.x*24.0-t*8.0);
         float line=1.0-smoothstep(.008,.145,abs(d));
@@ -392,7 +404,7 @@
       }
       return ink;
     }
-    vec3 weave(vec2 q,float t) {
+    vec4 weave(vec2 q,float t) {
       vec2 threads=(q-vec2(0.0,t*.44))*size/(pixelScale*lookScale*vec2(11.0,9.0));
       vec2 df=fract(threads)-.5;
       vec2 cell=floor(threads);
@@ -402,11 +414,13 @@
       float offset=.06+.21*random(cell.x+319.0);
       float warp=travelAt(max(0.0,t-offset));
       float weft=travelAt(min(1.0,t+.09+.16*random(cell.y+4096.0)));
-      vec3 a=conveyor(q-vec2(.0,.08*df.x*df.x),warp);
-      vec3 b=conveyor(q+vec2(.055*df.y*df.y,.0),weft);
+      vec4 a=conveyor(q-vec2(.0,.08*df.x*df.x),warp);
+      vec4 b=conveyor(q+vec2(.055*df.y*df.y,.0),weft);
       float across=mix(df.y,df.x,over),along=mix(df.x,df.y,over);
       float sheen=.72+.29*cos(6.0*across)+.16*cos(6.0*along);
-      return mix(b,a,over)*sheen+.13*exp(-100.0*(across+.16)*(across+.16));
+      vec4 fiber=mix(b,a,over);
+      fiber.rgb=fiber.rgb*sheen+.13*exp(-100.0*(across+.16)*(across+.16))*fiber.a;
+      return fiber;
     }
     float plate(vec2 v,float angle,float ink) {
       vec2 s=mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*v;
@@ -417,7 +431,7 @@
     vec3 halftone(vec3 base,vec2 q,float travel,float t) {
       vec2 grid=(q-vec2(0.0,travel))*size/(pixelScale*lookScale*8.0);
       vec2 slip=vec2(1.5*sin(8.0*t),cos(t*12.0));
-      vec3 c=mix(base,conveyor(q,travel),.68);
+      vec3 c=mix(base,conveyor(q,travel).rgb,.68);
       vec3 inks=clamp(1.0-(c-.10)*1.24,0.0,1.0);
       float k=min(inks.x,min(inks.y,inks.z))*.82;
       inks=(inks-k)/(1.0-k);
@@ -435,11 +449,11 @@
     void main() {
       if(method==-1){color=texture(imageA,uv);return;}
       // Every disturbance is derived from timeline position and seed, never previous draws.
-      if(bypass){color=vec4(conveyor(uv,travelAt(progress)),1.0);return;}
+      if(bypass){color=conveyor(uv,travelAt(progress));return;}
       if(showRange){
         float p=travelAt(progress);
         vec2 q=vec2(uv.x,fract(uv.y-p));
-        vec3 base=photo(q,uv.y<p);
+        vec3 base=photo(q,uv.y<p).rgb;
         vec2 lane=laneUV(q,uv.y<p);
         vec4 mapped=uv.y<p?texture(mapB,lane):texture(mapA,lane);
         float eligible=method==0?mapped.b:step(.5,mapped.r);
@@ -448,16 +462,16 @@
         return;
       }
       if(progress<=0.0||progress>=1.0){
-        color=vec4(photo(uv,progress>=1.0),1.0);
+        color=outputPixel(photo(uv,progress>=1.0));
         return;
       }
       float position=travelAt(progress);
       float mask=region(uv,position);
-      vec3 background=vec3(0.0);
+      vec4 background=vec4(0.0);
       if(mask<1.0)background=maskSort?conveyor(uv,position):flowSample(uv,progress,0.0);
-      if(mask<=0.0){color=vec4(background,1.0);return;}
+      if(mask<=0.0){color=outputPixel(background);return;}
       if(damage<=0.0||glitchDensity<=0.0){
-        color=vec4(mix(background,flowSample(uv,progress,0.0),mask),1.0);
+        color=outputPixel(mix(background,flowSample(uv,progress,0.0),mask));
         return;
       }
       float phase=motionPhase(uv);
@@ -487,7 +501,7 @@
         coordinate=mix(coordinate,shifted*.35+quantized*.65,corruption);
       }
       if(any(lessThan(coordinate,vec2(0.0)))||any(greaterThan(coordinate,vec2(1.0))))coordinate=mirrorUV(coordinate);
-      vec3 result = flowSample(coordinate, phase);
+      vec4 result = flowSample(coordinate, phase);
       if (damage > 0.0 && rgbDrag > 0.0) {
         float split = rgbDrag * damage * 0.05 * bandMask;
         result.r = flowSample(coordinate + vec2(split*.3, split), phase).r;
@@ -495,8 +509,8 @@
       }
       if (damage > 0.0 && echoTrail > 0.0) {
         // Analytic echoes of earlier phases keep backward scrubbing and export identical.
-        vec3 nearEcho = flowSample(coordinate, max(0.0, phase-0.045));
-        vec3 farEcho = flowSample(coordinate, max(0.0, phase-0.095));
+        vec4 nearEcho = flowSample(coordinate, max(0.0, phase-0.045));
+        vec4 farEcho = flowSample(coordinate, max(0.0, phase-0.095));
         float echoMask = smoothstep(1.0-glitchDensity-0.08, 1.0-glitchDensity+0.08, random(band+71.0));
         if (glitchDensity <= 0.0) echoMask = 0.0;
         if (glitchDensity >= 1.0) echoMask = 1.0;
@@ -504,18 +518,18 @@
       }
       if(corruption>0.0){
         float levels=3.0+(1.0-corruption)*29.0;
-        vec3 quantized=floor(result*levels+.5)/levels;
-        vec3 chroma=flowSample(coordinate+vec2(1.25/tileGrid().x,0.0),phase);
-        float luma=dot(result,vec3(.2126,.7152,.0722));
+        vec3 quantized=floor(result.rgb*levels+.5)/levels;
+        vec3 chroma=flowSample(coordinate+vec2(1.25/tileGrid().x,0.0),phase).rgb;
+        float luma=dot(result.rgb,vec3(.2126,.7152,.0722));
         float otherLuma=dot(chroma,vec3(.2126,.7152,.0722));
-        result=mix(result,quantized*.5+(chroma-otherLuma+luma)*.5,corruption*.9);
+        result.rgb=mix(result.rgb,quantized*.5+(chroma-otherLuma+luma)*.5,corruption*.9);
         if(random(cell+tick*61.0+983.0)<.14)result=mix(result,flowSample((floor(uv*tileGrid())+.5)/tileGrid(),phase),corruption);
       }
       if(feedbackAmount>0.0&&damage>0.0&&random(cell+881.0)<glitchDensity){
         vec2 repeated=coordinate;
         float angle=(random(cell+953.0)-.5)*.32;
         mat2 turn=mat2(cos(angle),-sin(angle),sin(angle),cos(angle));
-        vec3 accumulation=result;float weight=1.0,normalizer=1.0;
+        vec4 accumulation=result;float weight=1.0,normalizer=1.0;
         for(int i=0;i<4;i++){
           repeated=turn*((repeated-.5)*(1.18+feedbackAmount*.3))+.5+vec2(.045,-.025)*float(i+1);
           if(i==1||i==3)repeated.x=1.0-repeated.x;
@@ -527,14 +541,15 @@
       }
       if(meltAmount>0.0)result=melt(result,coordinate,travel,phase,power*meltAmount);
       if(weaveAmount>0.0)result=mix(result,weave(coordinate,phase),power*weaveAmount*.88);
-      if(reliefAmount>0.0)result=mix(result,relief(result,coordinate,travel,phase),power*reliefAmount);
-      if(printAmount>0.0)result=mix(result,halftone(result,coordinate,travel,phase),power*printAmount);
+      // Color-only treatments keep the moving silhouette.
+      if(reliefAmount>0.0)result.rgb=mix(result.rgb,relief(result.rgb,coordinate,travel,phase)*result.a,power*reliefAmount);
+      if(printAmount>0.0)result.rgb=mix(result.rgb,halftone(result.rgb,coordinate,travel,phase)*result.a,power*printAmount);
       if(glassAmount>0.0) {
         vec3 refraction=facet.x*vec3(.18,.22,.25)+facet.z*vec3(.15,0.0,-.12);
-        result+=power*glassAmount*(refraction+facet.y*(.32+refraction));
+        result.rgb+=power*glassAmount*(refraction+facet.y*(.32+refraction))*result.a;
       }
       if(mask<1.0)result=mix(background,result,mask);
-      color = vec4(result,1.0);
+      color = outputPixel(result);
     }
   `;
   function compile(type, code) {
@@ -556,7 +571,7 @@
   const position = gl.getAttribLocation(program, 'position');
   gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
   const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
-  const flags=['classicEase','showRange','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
+  const flags=['keepAlpha','classicEase','showRange','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
   const uniforms = Object.fromEntries([...samplers,'method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','staggerSeed','staggerPhase','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
   samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
   flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
@@ -732,6 +747,7 @@
     if(picking)frame={...frame,outgoing:state.picking,incoming:state.picking,progress:0};
     gl.uniform1i(uniforms.classicEase,Number(settings.easing==='smooth'));
     gl.uniform1i(uniforms.inPlace,Number(inPlace()));
+    gl.uniform1i(uniforms.keepAlpha,Number(!!state.export?.transparent));
     gl.uniform1i(uniforms.independent,Number(independent()));
     const {start,end}=distortionWindow(settings.peakAt,settings.linger);
     gl.uniform2f(uniforms.peakWindow,start,end);
@@ -2291,6 +2307,7 @@
     const kind=$('exportFormat').value==='gif'?'gif':'video';
     if(kind===exportKind)return;
     exportKind=kind;
+    $('gifAlphaField').hidden=kind!=='gif';
     const prefs=exportPrefs[kind];
     $('exportFps').replaceChildren(...FlowEngine.EXPORT_FPS[kind].map(rate=>new Option(rate+' fps',rate)));
     $('exportFps').value=prefs.fps;
@@ -2302,7 +2319,8 @@
   function exportConfig(){
     const source=state.images[0],fps=Number($('exportFps').value),format=$('exportFormat').value;
     return {...exportDimensions(source.naturalWidth||source.width,source.naturalHeight||source.height,$('exportSize').value,format),
-      fps,frames:Math.max(1,Math.round(total()*fps)),format,quality:$('exportQuality').value};
+      fps,frames:Math.max(1,Math.round(total()*fps)),format,quality:$('exportQuality').value,
+      transparent:format==='gif'&&$('gifAlpha').checked};
   }
   function checkRenderSize(config){
     const max=gl.getParameter(gl.MAX_TEXTURE_SIZE),view=gl.getParameter(gl.MAX_VIEWPORT_DIMS),renderbuffer=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
@@ -2367,6 +2385,10 @@
       try{worker.postMessage(message,buffers);}catch(error){finish(error);}
     });
   }
+  function hasTransparency(pixels){
+    for(let i=3;i<pixels.length;i+=4)if(pixels[i]!==255)return true;
+    return false;
+  }
   async function buildExportMap(job,data,config,options,guide){
     const worker=new Worker('sort-worker.js');
     const dynamic=animatedSort(options.algorithm);
@@ -2410,11 +2432,13 @@
       // Only the experimental effects scale with resolution. Sort width is in output pixels.
       const options=sortValues();
       const frames=[],maps=[];
+      let sourceAlpha=false;
       for(let i=0;i<(state.two?2:1);i++){
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
         $('exportStatus').textContent=`Preparing image ${i?'B':'A'}…`;
         await pauseTask(0);
         const data=fitImage(state.images[i],config.width,config.height);
+        if(config.transparent&&!sourceAlpha)sourceAlpha=hasTransparency(data.data);
         const image=texture(data.data,config.width,config.height);job.textures.push(image);
         frames.push({texture:image,field:job.previous.frames[i].field});
         const guide=useOtherEdges()?fitImage(state.images[1-i],config.width,config.height).data:undefined;
@@ -2425,6 +2449,8 @@
         if(path)job.textures.push(path);
         maps.push({sort,path,algorithm:options.algorithm,worker,amount,buffer:worker?map.buffer:null});
       }
+      // Opaque sources retain the compact frame-difference encoding.
+      job.transparent=config.transparent=sourceAlpha;
       // Do not abort session creation: receive its ID so even a concurrent cancel can clean it up.
       const response=await exportRequest(job,'',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(config)},false);
       job.id=(await response.json()).id;
@@ -2456,7 +2482,8 @@
       if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
       download(blob,`downstream-${config.encodedWidth}x${config.encodedHeight}-${config.fps}fps.${config.format}`);
       $('exportProgress').value=1;
-      $('exportStatus').textContent=`Saved ${config.format.toUpperCase()} · ${(blob.size/1024/1024).toFixed(1)} MB`;
+      const size=blob.size<1024*1024?`${Math.ceil(blob.size/1024)} KB`:`${(blob.size/1024/1024).toFixed(1)} MB`;
+      $('exportStatus').textContent=`Saved ${config.format.toUpperCase()} · ${size}`;
     }catch(error){
       $('exportStatus').textContent=job.cancelled?'Export cancelled.':`Export failed: ${error.message}${error instanceof TypeError?' Keep the launcher running and check the firewall.':''}`;
     }finally{

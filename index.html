@@ -306,6 +306,9 @@
         <label class="select-field">Frame rate<select id="exportFps"></select></label>
         <label class="select-field">Quality<select id="exportQuality"><option value="high">High</option><option value="standard">Standard</option></select></label>
       </div>
+      <label id="gifAlphaField" class="check-field" hidden title="Uses the image’s transparency. Pixels below 50% opacity become transparent.">
+        <input id="gifAlpha" type="checkbox" checked>Preserve transparency
+      </label>
     </fieldset>
     <div class="export-spec" id="exportSpec"></div><p id="exportSizeHelp" class="help"></p>
     <progress id="exportProgress" max="1" value="0" hidden></progress>

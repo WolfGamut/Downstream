@@ -386,6 +386,8 @@ dialog::backdrop {
 .export-options-row { display:flex; gap:24px; justify-content:space-between }
 .export-options-row .select-field { flex:1; gap:8px }
 .export-options-row select { min-width:0 }
+#gifAlphaField { gap:8px; margin-top:15px; font-size:12px; color:var(--text); cursor:pointer }
+#gifAlphaField input { width:15px; height:15px; cursor:pointer }
 .export-local-note { border-top:1px solid var(--border); padding-top:13px }
 dialog { max-height:90dvh; overflow-y:auto }
 #exportStatus { overflow-wrap:anywhere }
