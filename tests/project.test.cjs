@@ -22,6 +22,18 @@ test('the example contains a matching pair of guided comparisons, Classic and an
   assert.ok(sources.every(s=>s.file===null));
 });
 
+test('older projects stop at transparency and new edits can sort through it independently',async()=>{
+  const {current,variations,sources}=await unpackProject(example());
+  for(const edit of [current,...variations])assert.equal(edit.settings.alphaMode,'stop');
+  current.settings.alphaMode='through';
+  variations[1].settings.alphaMode='through';
+  const saved=await unpackProject(packProject(current,variations,sources));
+  assert.equal(saved.current.settings.alphaMode,'through');
+  assert.deepEqual(saved.variations,variations);
+  current.settings.alphaMode='invalid';
+  assert.throws(()=>packProject(current,variations,sources));
+});
+
 test('column stagger defaults to the original pattern and saves independently per variation',async()=>{
   const {current,variations,sources}=await unpackProject(example());
   for(const edit of [current,...variations])assert.equal(edit.settings.staggerSeed,0);

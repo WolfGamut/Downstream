@@ -16,7 +16,7 @@
     cascade: {strength:.85, length:.3, width:1, stagger:.25},
     shred: {strength:1, length:.7, width:1, stagger:.55}
   };
-  const selectionDefaults = {...METHOD_DEFAULTS, lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
+  const selectionDefaults = {...METHOD_DEFAULTS, alphaMode:'through', lower:0, upper:1, key:'brightness', descending:false, mirror:false, gap:0, variation:0, contour:0, minLength:0,
     progressive:false, sortSeed:42, edgeStop:0, edgeSource:'self', minSaturation:0, useColor:false, targetColor:'#df824a', tolerance:.18};
   const defaults = { ...presets.cascade, ...selectionDefaults,
     movement:'still', distortionTiming:'linked', peakAt:.5, linger:0, preRoll:0, duration:3, hold:1, easing:'smooth', curve:[...EASING_PRESETS.smooth] };
@@ -454,10 +454,11 @@
       if(showRange){
         float p=travelAt(progress);
         vec2 q=vec2(uv.x,fract(uv.y-p));
-        vec3 base=photo(q,uv.y<p).rgb;
+        vec4 source=uv.y<p?texture(imageB,q):texture(imageA,q);
+        vec3 base=mix(matte,source.rgb,source.a);
         vec2 lane=laneUV(q,uv.y<p);
         vec4 mapped=uv.y<p?texture(mapB,lane):texture(mapA,lane);
-        float eligible=method==0?mapped.b:step(.5,mapped.r);
+        float eligible=source.a==0.0?0.0:(method==0?mapped.b:step(.5,mapped.r));
         if(maskSort)eligible*=region(uv,p);
         color=vec4(mix(vec3(dot(base,lumaWeights)*.24),mix(base,vec3(.13,.76,.83),.33),eligible),1.0);
         return;
@@ -640,7 +641,7 @@
     state.frames=state.images.map(source=>{
       const data=fitImage(source);
       const field=buildFeatures(data.data,canvas.width,canvas.height);
-      return {data,texture:texture(data.data,canvas.width,canvas.height),field:texture(field,canvas.width,canvas.height)};
+      return {data,transparent:hasTransparency(data.data),texture:texture(data.data,canvas.width,canvas.height),field:texture(field,canvas.width,canvas.height)};
     });
     rebuildMaps();
     methodThumbnails();
@@ -666,13 +667,20 @@
         prepareAnimatedSort(frame.data.data,edgeGuide(index),canvas.width,canvas.height,settings,mapped?.[index].paths):null;
       const {map,paths}=mapped?.[index].map?mapped[index]:rank?{map:rank(peakAmount(settings)),paths:rank.paths}:
         buildSort(frame.data.data,canvas.width,canvas.height,settings,edgeGuide(index));
-      let count=0;
-      if(settings.algorithm==='classic'){
-        for(let i=2;i<map.length;i+=4)count+=map[i]===255;
-      }else{
-        for(let i=0;i<map.length;i+=4)count+=map[i]>>7;
+      // Empty destinations are useful for motion, but the guide and its
+      // percentage describe visible artwork. Classic maps are in lane order.
+      const classic=settings.algorithm==='classic';
+      const pixels=frame.data.data;
+      let count=0,visible=0;
+      for(let i=0;i<map.length;i+=4){
+        if(!pixels[i+3])continue;
+        visible++;
+        if(classic){
+          const slot=paths?i-i%(4*canvas.width)+4*(paths[i+2]*256+paths[i+3]):i;
+          if(map[slot+2])count++;
+        }else count+=map[i]>>7;
       }
-      frame.eligible=count/(map.length/4);
+      frame.eligible=visible?count/visible:0;
       return {algorithm:settings.algorithm,rank,amount:peakAmount(settings),buffer:rank?map:null,
         sort:texture(map,canvas.width,canvas.height),path:paths?texture(paths,canvas.width,canvas.height):null};
     });
@@ -1420,7 +1428,9 @@
     input.style.setProperty('--fill',fraction*100+'%');
   }
   function updateSortNotice(){
-    const none=state.frames.slice(0,state.two?2:1).filter(frame=>frame.eligible===0).length;
+    const activeFrames=state.frames.slice(0,state.two?2:1);
+    $('alphaField').hidden=!activeFrames.some(frame=>frame.transparent);
+    const none=activeFrames.filter(frame=>frame.eligible===0).length;
     const classic=settings.algorithm==='classic',reconstruct=settings.algorithm==='reconstruct';
     const suggestion=settings.useColor?'Increase tolerance or turn off Target color.':
       settings.minSaturation?'Reduce Min saturation.':(classic||settings.algorithm==='gravity')&&settings.edgeStop?'Reduce Protect edges.':
@@ -1441,13 +1451,13 @@
     const filtered=!!(settings.lower>0||settings.upper<1||settings.minSaturation||settings.useColor||
       ((classic||gravity())&&settings.edgeStop));
     const restricted=filtered||(classic&&(settings.progressive||settings.gap));
-    const selection=state.frames.slice(0,state.two?2:1).map(f=>{
+    const selection=activeFrames.map(f=>{
       const percent=Math.round(100*f.eligible);
       return (percent===0&&f.eligible>0?'<1':percent)+'%';
     }).join(' / ');
     $('rangeHint').textContent=restricted&&selection?selection+' eligible':'';
     $('rangeHint').classList.toggle('active',restricted);
-    $('rangeHint').title='Sortable pixels before the region mask, in image order';
+    $('rangeHint').title='Share of visible pixels eligible before the region mask, in image order';
     const region={all:'Entire image',inside:'Inside focus',outside:'Outside focus',paint:'Painted',invert:'Unpainted',edges:'Edges',lights:'Highlights',darks:'Shadows'}[settings.scope];
     const summary=filtered?(settings.scope==='all'?'Filtered':region+' + filters'):region;
     $('selectionSummary').textContent=summary;
@@ -1463,9 +1473,10 @@
   function methodThumbnails(){
     const w=216,h=100;
     const a=fitImage(state.images[0],w,h).data,b=fitImage(state.images[1],w,h).data;
+    $('methodThumb').dataset.alpha=settings.alphaMode;
     for(const button of document.querySelectorAll('[data-method]')){
       const algorithm=button.dataset.method;
-      const options={...selectionDefaults,...presets.cascade,algorithm};
+      const options={...selectionDefaults,...presets.cascade,algorithm,alphaMode:settings.alphaMode};
       const {map,paths}=buildSort(a,w,h,options,b);
       const canvas=button.firstElementChild;
       canvas.width=w;canvas.height=h;
@@ -1490,7 +1501,9 @@
   function updateMethodThumb(){
     const active=document.querySelector('#algorithms [aria-pressed=true]');
     $('methodName').textContent=$('sortSummary').textContent=active.textContent;
-    $('methodThumb').getContext('2d').drawImage(active.firstElementChild,0,0,216,100);
+    const ctx=$('methodThumb').getContext('2d');
+    ctx.clearRect(0,0,216,100);
+    ctx.drawImage(active.firstElementChild,0,0,216,100);
   }
   function updateMethodUI(){
     const method=settings.algorithm,classic=method==='classic';
@@ -1577,6 +1590,7 @@
     $('edgeSource').value=settings.edgeSource;
     for(const id of ['useColor','descending','mirror'])$(id).checked=settings[id];
     $('sortKey').value=settings.key;
+    $('alphaMode').value=settings.alphaMode;
     const legacy=settings.gap||settings.variation;
     $('orderHint').textContent=legacy?'Legacy spacing':[$('sortKey').selectedOptions[0].textContent,settings.descending?'↓':'↑',settings.mirror?'· Mirror':''].join(' ');
   }
@@ -1597,6 +1611,7 @@
     });
     updateSortNotice();
     if(!state.frames.length||restoring)return;
+    if($('methodThumb').dataset.alpha!==settings.alphaMode)methodThumbnails();
     if(!state.showRange)inspectSort();
     if(remap&&!renderOnlyFields.includes(field))scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
     else scheduleThumbnails();
@@ -1620,11 +1635,11 @@
       commitSort();refreshSort(true,false,id);
     };
   }
-  for(const id of ['useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection','colorMode']){
+  for(const id of ['alphaMode','useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection','colorMode']){
     $(id).onchange=()=>{
       settings[id==='sortKey'?'key':id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
       if(id==='targetColor')settings.useColor=true;
-      if(state.showRange&&['sortKey','descending','mirror','weight','gravityDirection','flowDirection','colorMode'].includes(id))showRange(false);
+      if(state.showRange&&['alphaMode','sortKey','descending','mirror','weight','gravityDirection','flowDirection','colorMode'].includes(id))showRange(false);
       commitSort();refreshSort(true,false,id);
     };
   }

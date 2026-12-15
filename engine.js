@@ -348,13 +348,29 @@
   function brightness(data,i) {
     return data[i]*.2126+data[i+1]*.7152+data[i+2]*.0722;
   }
+  // Empty slots can carry a color during a sort, but have no color of
+  // their own. Never use the hidden RGB of a clear pixel as a sort key.
+  function sortTone(pixels,i,through) {
+    const value=brightness(pixels,i);
+    if(!through||pixels[i+3]===255)return value;
+    return value*pixels[i+3]/255;
+  }
+  function gravityMass(pixels,i,o) {
+    const value=o.weight==='saturation'?255*colorKey(pixels[i],pixels[i+1],pixels[i+2],'saturation'):brightness(pixels,i);
+    const mass=o.weight==='dark'?255-value:value;
+    return Math.round(o.alphaMode==='through'&&pixels[i+3]!==255?mass*pixels[i+3]/255:mass);
+  }
   function selection(pixels,w,h,o) {
     const allowed=new Uint8Array(w*h), target=parseInt(o.targetColor?.slice(1),16);
     const r=target>>16,g=(target>>8)&255,b=target&255;
     const radius=3*(255*(o.tolerance??1))**2, lo=(o.lower??0)*255,hi=(o.upper??1)*255;
     for(let j=0;j<allowed.length;j++){
       const i=j*4, v=brightness(pixels,i);
-      if(!pixels[i+3]||v<lo||v>hi)continue;
+      if(!pixels[i+3]){
+        if(o.alphaMode==='through')allowed[j]=1;
+        continue;
+      }
+      if(v<lo||v>hi)continue;
       if(o.minSaturation&&colorKey(pixels[i],pixels[i+1],pixels[i+2],'saturation')<o.minSaturation)continue;
       if(o.useColor&&(pixels[i]-r)**2+(pixels[i+1]-g)**2+(pixels[i+2]-b)**2>radius)continue;
       allowed[j]=1;
@@ -434,7 +450,7 @@
       let moment=0;
       for(let x=0;x<lanes;x++){
         const i=horizontal?x*w+y:y*w+x;
-        moment+=(x/lanes-.5)*brightness(pixels,i*4);
+        moment+=(x/lanes-.5)*sortTone(pixels,i*4,o.alphaMode==='through');
       }
       bias+=(moment/(lanes*255)-bias)*Math.min(1,22/span);
       const drift=.36*Math.sin(9*v)+.17*Math.sin(24*v+.5)+clamp(4*bias,-.2,.2);
@@ -459,11 +475,10 @@
     const across=!radial&&['left','right'].includes(o.gravityDirection)?w:1;
     for(let i=0;i<n;i++){
       const j=i*4;
-      const m=o.weight==='saturation'?255*colorKey(pixels[j],pixels[j+1],pixels[j+2],'saturation'):brightness(pixels,j);
-      mass[i]=Math.round(o.weight==='dark'?255-m:m);
+      mass[i]=gravityMass(pixels,j,o);
       if(erode){
         const x=i%w,y=Math.floor(i/w),dx=x>0&&x<w-1?4:0,dy=y>0&&y<h-1?w*4:0;
-        for(let c=j;c<j+3;c++)edge[i]=Math.max(edge[i],Math.abs(pixels[c+dx]-pixels[c-dx]),Math.abs(pixels[c+dy]-pixels[c-dy]));
+        for(let c=j;c<j+(o.alphaMode==='through'?4:3);c++)edge[i]=Math.max(edge[i],Math.abs(pixels[c+dx]-pixels[c-dx]),Math.abs(pixels[c+dy]-pixels[c-dy]));
         edge[i]=clamp((edge[i]-5)/52);
       }
     }
@@ -601,8 +616,7 @@
     const masses=new Uint8Array(w*h);
     for(let i=0;i<masses.length;i++){
       const j=i*4;
-      const v=o.weight==='saturation'?255*colorKey(pixels[j],pixels[j+1],pixels[j+2],'saturation'):brightness(pixels,j);
-      masses[i]=Math.round(o.weight==='dark'?255-v:v);
+      masses[i]=gravityMass(pixels,j,o);
     }
     const reach=span*1.35;
     const band=Math.max(1,Math.round(span*.04*o.cohesion));
@@ -689,9 +703,6 @@
       for(let j=0;j<n;j++)address(map,b[j],a[j],w);
     };
   }
-  function toneKey(data,i) {
-    return Math.round(brightness(data,4*i)*16);
-  }
   // Each pair keeps its identity from departure to arrival. The same
   // endpoints drive the source address, target color and trajectory.
   function transportTime(t,o) {
@@ -704,14 +715,15 @@
 
   // Opponent colors, luminance and local contrast. Measure detail at a
   // consistent photo scale instead of matching individual grains.
-  function descriptors(p,w,h) {
+  function descriptors(p,w,h,through) {
     const n=w*h,r=Math.max(1,Math.round(Math.min(w,h)/240));
     const tone=new Uint8Array(n),red=new Uint8Array(n),blue=new Uint8Array(n),edge=new Uint8Array(n);
     for(let i=0;i<n;i++){
       const j=4*i;
-      tone[i]=Math.round(brightness(p,j));
-      red[i]=(p[j]-p[j+1]+256)>>1;
-      blue[i]=(p[j+2]-p[j+1]+256)>>1;
+      const coverage=through?p[j+3]/255:1;
+      tone[i]=Math.round(sortTone(p,j,through));
+      red[i]=((p[j]-p[j+1])*coverage+256)>>1;
+      blue[i]=((p[j+2]-p[j+1])*coverage+256)>>1;
     }
     for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i++){
       const dx=tone[i+Math.min(r,w-1-x)]-tone[i-Math.min(r,x)];
@@ -854,15 +866,16 @@
     const span=horizontal?w:h,lanes=horizontal?h:w;
     const across=horizontal?w:1,along=horizontal?1:w;
     const paths=matchedPaths||new Uint8Array(4*n),light=new Uint8Array(n);
+    const through=o.alphaMode==='through';
     let count=0;
     for(let i=0;i<n;i++){
-      if(!guide[4*i+3])mask[i]=0;
+      if(!through&&!guide[4*i+3])mask[i]=0;
       count+=mask[i];
     }
     // Preview workers transfer packed matches. Reuse them on the main
     // thread without running the recursive search a second time.
     const dest=matchedPaths?new Uint32Array(n):
-      matchPixels(descriptors(pixels,w,h),descriptors(guide,w,h),w,h,mask,o);
+      matchPixels(descriptors(pixels,w,h,through),descriptors(guide,w,h,through),w,h,mask,o);
     const toneA=new Uint8Array(n),toneB=new Uint8Array(n);
     const slots=new Uint32Array(count),counts=new Uint32Array(lanes+1);
     let next=0;
@@ -874,8 +887,8 @@
         else address(paths,i,dest[i],w,!!mask[i]);
         if(!mask[i])continue;
         slots[next++]=i;
-        toneA[i]=Math.round(brightness(pixels,j));
-        toneB[i]=Math.round(brightness(guide,4*dest[i]));
+        toneA[i]=Math.round(sortTone(pixels,j,through));
+        toneB[i]=Math.round(sortTone(guide,4*dest[i],through));
       }
     }
     counts[lanes]=count;
@@ -959,7 +972,7 @@
   // each stratum. Faceted distance gives the time at which a growing
   // crystal first reaches a pixel. The earliest arrival owns it.
   function crystalMap(pixels,w,h,o,mask,map) {
-    const count=Math.min(w*h,o.seedCount);
+    const count=Math.min(w*h,o.seedCount),through=o.alphaMode==='through';
     const rows=clamp(Math.round(Math.sqrt(count*h/w)),1,Math.min(count,h));
     const spacing=Math.sqrt(w*h/count), seed=o.crystalSeed;
     const sites=[], byRow=[];
@@ -975,8 +988,8 @@
           const x=Math.floor((col+.08+.84*noise(trial*2))*w/n);
           const y=Math.floor((row+.08+.84*noise(trial*2+1))*h/rows);
           const i=y*w+x;
-          const dx=brightness(pixels,4*(i+Math.min(radius,w-1-x)))-brightness(pixels,4*(i-Math.min(radius,x)));
-          const dy=brightness(pixels,4*(i+Math.min(radius,h-1-y)*w))-brightness(pixels,4*(i-Math.min(radius,y)*w));
+          const dx=sortTone(pixels,4*(i+Math.min(radius,w-1-x)),through)-sortTone(pixels,4*(i-Math.min(radius,x)),through);
+          const dy=sortTone(pixels,4*(i+Math.min(radius,h-1-y)*w),through)-sortTone(pixels,4*(i-Math.min(radius,y)*w),through);
           const score=dx*dx+dy*dy+noise(32+trial)*56+(mask[i]?140000:0);
           if(score>best){best=score;sx=x;sy=y;}
         }
@@ -1028,7 +1041,7 @@
     const indices=new Uint32Array(total);
     for(let i=0;i<labels.length;i++)if(mask[i])indices[sites[labels[i]].offset++]=i;
     const assign=rankWorkspace(largest);
-    const key=i=>toneKey(pixels,i);
+    const key=i=>through&&!pixels[4*i+3]?0:1+Math.round(sortTone(pixels,4*i,through)*16);
     const times=new Uint8Array(w*h*4);
     for(const site of sites){
       if(site.size<2||site.extent===0)continue;
@@ -1101,6 +1114,7 @@
     const target = options.useColor ? parseInt(options.targetColor.slice(1), 16) : 0;
     const tr = target >> 16, tg = (target >> 8) & 255, tb = target & 255;
     const radius2 = 3 * (255 * (options.tolerance ?? 1)) ** 2;
+    const through = options.alphaMode === 'through';
     const seed = options.sortSeed ?? 42;
     const variation = options.variation || 0;
     const minimum = options.minLength ? Math.max(2, Math.round(limit * options.minLength/options.length)) : 0;
@@ -1148,19 +1162,28 @@
           const slot = y * width + column;
           const at = slot * 4;
           const i = paths ? (y * width + pathX(paths,slot))*4 : at;
-          const brightness = .2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2];
-          if (brightness < lo || brightness > hi || pixels[i + 3] === 0) continue;
+          const alpha=pixels[i+3], value=brightness(pixels,i);
           const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
-          if (options.minSaturation && colorKey(r,g,b,'saturation') < options.minSaturation) continue;
-          if (options.useColor && (r-tr)**2 + (g-tg)**2 + (b-tb)**2 > radius2) continue;
+          if (!alpha) {
+            if (!through) continue;
+          } else {
+            if (value < lo || value > hi) continue;
+            if (options.minSaturation && colorKey(r,g,b,'saturation') < options.minSaturation) continue;
+            if (options.useColor && (r-tr)**2 + (g-tg)**2 + (b-tb)**2 > radius2) continue;
+          }
           const above = paths && y ? ((y-1)*width + pathX(paths,slot-width))*4 : i-width*4;
           if (y && ((paths && (paths[at] & 128)) ||
                     (edgeThreshold < 255 && boundary(guide, i, above, edgeThreshold)) ||
-                    (amount < 1 && boundary(pixels, i, above, softThreshold)))) {
+                    (amount < 1 && (!through || (alpha===255 && pixels[above+3]===255)) &&
+                     boundary(pixels, i, above, softThreshold)))) {
             map[at+3] = 1; // Temporary break flag, replaced with opaque alpha below.
             if (bandWidth > 1) shared = false;
           }
-          keys[y] += options.key === 'brightness' ? brightness : colorKey(r,g,b,options.key);
+          let key = options.key === 'brightness' ? value : colorKey(r,g,b,options.key);
+          // Keep clear and nearly clear edge samples together, ahead of
+          // even solid black. Otherwise antialiasing cuts holes into a fill.
+          if (through && alpha < 255) key = alpha < 128 ? (alpha-128)/128 : key*alpha/255;
+          keys[y] += key;
           map[at + 2] = 255;
           count++;
         }
@@ -1244,7 +1267,7 @@
   function validateEdit(edit) {
     requireValue(edit && typeof edit.two === 'boolean' && between(edit.position) && shortText(edit.preset,40));
     const s=edit.settings;
-    requireValue(s && METHODS.includes(s.algorithm) && (s.algorithm!=='reconstruct'||edit.two));
+    requireValue(s && ['stop','through'].includes(s.alphaMode) && METHODS.includes(s.algorithm) && (s.algorithm!=='reconstruct'||edit.two));
     requireValue(['dark','light','saturation'].includes(s.weight) &&
       ['down','up','left','right'].includes(s.gravityDirection) && between(s.cohesion) &&
       ['original','settle','erode','flow','attract'].includes(s.gravityBehavior)&&
@@ -1335,6 +1358,8 @@
             s.gravityBehavior='original';
             s.gravityPair='down';
           }
+          // Previously a transparent pixel always split the sort.
+          if(s.alphaMode===undefined)s.alphaMode='stop';
           // Preserve the original highlight-first finish on existing edits.
           if(s.algorithm==='reconstruct'&&s.colorMode===undefined)s.colorMode='original';
           for(const [field,value] of Object.entries(METHOD_DEFAULTS)){

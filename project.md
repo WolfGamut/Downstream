@@ -2,9 +2,13 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.8.0
+## Current build · Dev 0.8.1
 
 The editor keeps the preview, playback and four inspector tabs in view. Change photos in the header and open the method gallery from **Sort**. Use **Selection → Pixels** to decide which pixels qualify and **Selection → Region & mask** to position the effect. Click the timing summary or a timeline event to open its controls. Navigation, scroll positions and expanded groups stay local to the editing session. Saved projects retain the existing format.
+
+### Transparent images
+
+**Sort → Transparency** appears when A or an active B has transparency. New edits use **Sort through** so streaks can extend into clear areas. **Stop at edges** keeps clear areas out of the sort. Older projects and variations open with that setting. The eligibility guide and percentages cover visible pixels only.
 
 ### Export
 

@@ -110,6 +110,9 @@
           <button data-method="reconstruct" title="Match pixels from both photos and move them in sorted strands. Uses two images." aria-pressed="false"><canvas width="216" height="82"></canvas>Reconstruction</button>
         </div>
         <div id="methodControls">
+          <label id="alphaField" class="select-field" hidden title="Sort through lets pixels move into transparent areas. Stop at edges keeps the original outline.">Transparency
+            <select id="alphaMode"><option value="through">Sort through</option><option value="stop">Stop at edges</option></select>
+          </label>
           <div class="presets segmented" role="group" aria-label="Sorting presets">
             <button data-preset="soft">Soft</button><button data-preset="cascade" class="selected" title="Classic defaults">Default</button><button data-preset="shred">Strong</button>
           </div>

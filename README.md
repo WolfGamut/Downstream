@@ -1,4 +1,4 @@
-# Downstream Dev 0.8.0
+# Downstream Dev 0.8.1
 
 Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
@@ -101,7 +101,8 @@ Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger 
 | Column stagger | Offsets when each column starts sorting or moving. Follow contours smooths neighboring delays to keep the curves visible. |
 | Stagger seed | Click **Shuffle** for new column delays or enter a number from 0 to 999999 to repeat a pattern. Zero restores the original timing. Projects and variations remember the seed. |
 | Follow contours | Steers each downward sorting path along the photo's local brightness contours. At 0% the original vertical sort and stagger are unchanged. Flat regions still sort vertically. |
-| Selection | Combines brightness, saturation, transparency, target color and edge stops. Region controls where the effect appears. |
+| Transparency | Appears for transparent images. **Sort through** lets pixels move into clear areas. **Stop at edges** keeps the original cutout boundary during sorting. |
+| Selection | Combines brightness, saturation, target color and edge stops. Region controls where the effect appears. |
 | Order & length | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. |
 | Streak range | Sets the lower end of a length range. The upper end is the main Streak length slider. Nearby paths get similar lengths. Shuffle changes this pattern and any partial Progressive coverage. At Off, use Classic lengths. |
 
@@ -111,7 +112,9 @@ The percentages are relative to image height. A range of **8–30%** gives neigh
 
 Double-click a sorting slider to restore its default. **Reset** restores the Classic sliders, selection filters, edge settings, pattern and order. The spatial region, effects and timing stay as set. Undo and redo beside the method name cover sorting and pixel selection with Ctrl+Z and Ctrl+Y or Ctrl+Shift+Z. Masks and experimental effects have their own undo controls.
 
-In Classic, brightness cutoffs and transparency split vertical runs independently in each column. **Show eligible pixels** highlights runs of at least two pixels in teal, including runs already in order. The percentages measure eligibility before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and animations.
+New edits use **Sort through**. Earlier projects and variations open with **Stop at edges**. In Classic, brightness cutoffs and **Protect edges** can still split a streak in either mode. Use **Preserve transparency** in GIF export to keep the background clear.
+
+**Show eligible pixels** highlights visible artwork in teal. In Classic, it includes runs of at least two pixels, even if they are already in order. The percentages measure the share of visible pixels eligible before spatial masking. The guide includes the spatial mask when it applies to sorting. Preview guides stay out of saved frames and animations.
 
 **Pick A** or **Pick B** shows the clean fitted image. Click the preview to sample a color or press Escape to cancel. **Tolerance** ranges from an exact RGB match to every color. **Min saturation** excludes grays and muted tones. Colors sampled from a downscaled preview can differ from the original pixels, so adjust tolerance for full-size exports.
 

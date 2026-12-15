@@ -1,6 +1,6 @@
 {
   "name": "downstream-dev",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Downstream pixel sort animator",
   "scripts": {
