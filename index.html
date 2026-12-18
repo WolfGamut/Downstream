@@ -64,6 +64,7 @@
         <div class="playback-info">
           <button id="timingLink" aria-controls="timing" aria-label="Edit timing" aria-describedby="timingText" title="Edit timing"><span id="timingText"></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
           <span id="sortBusy" role="status" hidden>Preparing sort…</span>
+          <span id="fxBusy" role="status" hidden></span>
           <div id="previewTools" hidden>
             <span id="previewInfo" role="status" hidden></span>
             <button id="renderPreview" title="Render a local loop for playback and scrubbing">Render preview</button>
@@ -108,6 +109,7 @@
           <button data-method="gravity" title="Let heavy colors settle through lighter ones" aria-pressed="false"><canvas width="216" height="82"></canvas>Gravity</button>
           <button data-method="crystal" title="Grow crystals from detail in the image" aria-pressed="false"><canvas width="216" height="82"></canvas>Crystallization</button>
           <button data-method="reconstruct" title="Match pixels from both photos and move them in sorted strands. Uses two images." aria-pressed="false"><canvas width="216" height="82"></canvas>Reconstruction</button>
+          <button data-method="advection" title="Carry colors along swirling currents shaped by the image" aria-pressed="false"><canvas width="216" height="100"></canvas>Advection</button>
         </div>
         <div id="methodControls">
           <label id="alphaField" class="select-field" hidden title="Sort through lets pixels move into transparent areas. Stop at edges keeps the original outline.">Transparency
@@ -124,6 +126,16 @@
           <label class="slider-field"><span>Sort width <output id="widthValue">1 px</output></span><input id="width" aria-label="Sort width" type="range" min="1" max="64" step="1" value="1"></label>
           <label class="slider-field"><span>Column stagger <output id="staggerValue">25%</output></span><input id="stagger" type="range" min="0" max="65" step="1" value="25"></label>
           <label class="slider-field"><span>Follow contours <output id="contourValue"></output></span><input id="contour" aria-label="Follow contours" type="range" min="0" max="100" value="0"></label>
+          <div id="advectionOptions" hidden>
+            <label class="slider-field"><span>Turbulence <output id="turbulenceValue"></output></span><input id="turbulence" aria-label="Turbulence" type="range" min="0" max="100"></label>
+            <label class="slider-field"><span>Viscosity <output id="fluidViscosityValue"></output></span><input id="fluidViscosity" aria-label="Viscosity" type="range" min="0" max="100"></label>
+            <label class="slider-field"><span>Detail <output id="fluidDetailValue"></output></span><input id="fluidDetail" aria-label="Detail" type="range" min="0" max="100"></label>
+            <div class="seed-row" id="fluidTools">
+              <label for="fluidSeed">Seed</label>
+              <input id="fluidSeed" type="number" min="1" max="999999" step="1" value="17">
+              <button id="shuffleFlow" class="button quiet" aria-label="Shuffle currents">Shuffle</button>
+            </div>
+          </div>
           <div id="gravityOptions" hidden>
             <div id="gravityBehaviors" class="segmented" role="group" aria-label="Gravity behavior">
               <button data-behavior="settle" title="Let heavy layers sink and settle">Settle</button>
@@ -132,7 +144,7 @@
               <button data-behavior="attract" title="Pull colors toward points on the photo">Attract</button>
               <button data-behavior="original" title="Use the previous Gravity sort and release">Original</button>
             </div>
-            <label class="select-field">Heaviest<select id="weight"><option value="dark">Shadows</option><option value="light">Highlights</option><option value="saturation">Saturated colors</option></select></label>
+            <label class="select-field" title="Sets fall speed. Choose which pixels can move in Selection.">Heaviest<select id="weight"><option value="dark">Shadows</option><option value="light">Highlights</option><option value="saturation">Saturated colors</option></select></label>
             <label class="select-field">Direction<select id="gravityDirection"><option value="down">Down</option><option value="up">Up</option><option value="left">Left</option><option value="right">Right</option></select></label>
             <div id="attractOptions" hidden>
               <label class="select-field">Attraction<select id="attraction"><option value="one">One point</option><option value="two">Two points</option><option value="travel">Move A → B</option></select></label>
@@ -169,7 +181,7 @@
           </details>
           <details class="advanced" id="ordering">
             <summary>Order &amp; length <span id="orderHint"></span><svg class="icon chevron" aria-hidden="true" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></summary>
-            <label class="select-field">Sort by<select id="sortKey"><option value="brightness">Brightness</option><option value="hue">Hue</option><option value="saturation">Saturation</option></select></label>
+            <label class="select-field" title="Orders eligible pixels in each streak. Choose which pixels can move in Selection.">Sort by<select id="sortKey"><option value="brightness">Brightness</option><option value="hue">Hue</option><option value="saturation">Saturation</option></select></label>
             <div class="order-options">
               <label class="check-field"><input id="descending" type="checkbox">Descending</label>
               <label class="check-field" title="Fill each streak from both ends toward the center"><input id="mirror" type="checkbox">Mirror</label>
@@ -190,8 +202,12 @@
           <button role="tab" id="pixelsTab" aria-controls="pixelFilters" aria-selected="true" tabindex="0">Pixels</button>
           <button role="tab" id="regionTab" aria-controls="regionTools" aria-selected="false" tabindex="-1">Region &amp; mask</button>
         </div>
+        <div class="selection-guides">
+          <button class="button quiet" id="showRange" aria-pressed="false" title="Teal marks pixels allowed to sort. Already ordered pixels can stay in place.">Show eligible pixels</button>
+          <button class="button quiet" id="showChanges" aria-pressed="false" title="Orange marks visible changes from sorting and FX at this frame.">Show changes</button>
+        </div>
+        <label class="check-field" title="Use HSL lightness and saturation. In Classic and Gravity, vary how vivid colors sort across strips."><input type="checkbox" id="balanceColors">Balance colors</label>
         <div id="pixelFilters" role="tabpanel" aria-labelledby="pixelsTab">
-          <button class="button quiet" id="showRange" aria-pressed="false" title="Teal marks sortable pixels within the active region">Show eligible pixels</button>
           <label class="slider-field"><span>Dark cutoff <output id="lowerValue">0%</output></span><input id="lower" type="range" min="0" max="99" value="0"></label>
           <label class="slider-field"><span>Light cutoff <output id="upperValue">100%</output></span><input id="upper" type="range" min="1" max="100" value="100"></label>
           <label class="slider-field"><span>Min saturation <output id="minSaturationValue"></output></span><input id="minSaturation" aria-label="Min saturation" type="range" min="0" max="100" value="0"></label>
@@ -206,7 +222,7 @@
           <label class="select-field" hidden>Detect edges in<select id="edgeSource"><option value="self">Same image</option><option value="other">Other image</option></select></label>
         </div>
         <div id="regionTools" role="tabpanel" aria-labelledby="regionTab" hidden>
-          <label class="select-field">Region<select id="scope" aria-label="Region"><option value="all">Entire image</option><option value="inside">Inside focus</option><option value="outside">Outside focus</option><option value="paint">Painted area</option><option value="invert">Unpainted area</option><option value="edges">Edges</option><option value="lights">Highlights</option><option value="darks">Shadows</option></select></label>
+          <label class="select-field">Region<select id="scope" aria-label="Region"><option value="all">Entire image</option><option value="inside">Inside focus</option><option value="outside">Outside focus</option><option value="paint">Painted area</option><option value="invert">Unpainted area</option><option value="edges">Edges</option><option value="lights">Highlights</option><option value="darks">Shadows</option><option value="saturated">Saturated colors</option></select></label>
           <div id="maskTools" hidden>
             <div class="segmented"><button id="brush" class="selected" aria-pressed="true">Paint</button><button id="eraser" aria-pressed="false">Erase</button><button id="editMask" aria-pressed="true">Done</button></div>
             <label class="slider-field"><span>Brush size <output id="brushSizeValue">18%</output></span><input id="brushSize" aria-label="Brush size" type="range" min="1" max="75" value="18"></label>
@@ -341,6 +357,28 @@
     <p id="previewStatus" role="status"></p>
     <div class="dialog-actions"><button id="cancelPreview" class="button quiet">Cancel</button></div>
   </dialog>
+  <dialog id="encoderSetup" aria-labelledby="setupTitle" aria-describedby="setupPrivacy">
+    <div class="dialog-heading"><h2 id="setupTitle">Set up animation exports</h2></div>
+    <p>Downstream uses FFmpeg for MP4, WebM and GIF. You can skip setup and still edit, preview and save individual frames.</p>
+    <div id="setupPrivacy">
+      <strong>Downstream only needs internet access for this download.</strong>
+      <p>With your permission, Downstream downloads Gyan’s Windows build once from GitHub. Your images, projects and exports stay on this computer. No analytics or update checks.</p>
+    </div>
+    <p id="setupPackage"></p>
+    <details id="manualSetup">
+      <summary>Install manually or offline <span aria-hidden="true">+</span></summary>
+      <ol>
+        <li><a id="setupLink" target="_blank" rel="noopener noreferrer">Download the ZIP from GitHub</a> on this PC or another computer.</li>
+        <li>Extract the ZIP. Copy the folder named <code id="setupFolder"></code> into <code>tools</code> beside the Downstream launcher.</li>
+        <li>Check that the file is at <code id="setupPath"></code>, then verify it below.</li>
+      </ol>
+      <button class="button" id="checkEncoder">Verify local installation</button>
+      <p>Automatic setup contacts only github.com and release-assets.githubusercontent.com over HTTPS. Verification runs locally.</p>
+    </details>
+    <progress id="setupProgress" hidden aria-label="Setting up FFmpeg"></progress>
+    <p id="setupStatus" role="status"></p>
+    <div class="dialog-actions"><button class="button quiet" id="skipEncoder" autofocus>Skip for now</button><button class="button accent" id="installEncoder">Download &amp; install</button></div>
+  </dialog>
   <dialog id="exportDialog">
     <div class="dialog-heading"><h2>Export animation</h2><button id="closeExport" class="icon-button" aria-label="Close export">×</button></div>
     <fieldset id="exportOptions" class="export-options">
@@ -357,6 +395,7 @@
     <div class="export-spec" id="exportSpec"></div><p id="exportSizeHelp" class="help"></p>
     <progress id="exportProgress" max="1" value="0" hidden></progress>
     <p id="exportStatus" class="help" role="status"></p>
+    <button id="setupExport" class="button" hidden>Set up FFmpeg</button>
     <p class="help export-local-note">Keep Start Downstream Dev.cmd running.</p>
     <div class="dialog-actions"><button id="cancelExport" class="button quiet">Close</button><button id="startExport" class="button accent">Export MP4</button></div>
   </dialog>

@@ -2,9 +2,23 @@
 
 Downstream should turn one or two photos into a compelling animated pixel sort in a few clicks. It should also let an artist decide precisely which pixels move, where they go, how they are ordered, and when the image comes apart and resolves. Everything from import to the finished video belongs in one local Windows app.
 
-## Current build · Dev 0.8.1
+## Current build · Dev 0.9.1
 
 The editor keeps the preview, playback and four inspector tabs in view. Change photos in the header and open the method gallery from **Sort**. Use **Selection → Pixels** to decide which pixels qualify and **Selection → Region & mask** to position the effect. Click the timing summary or a timeline event to open its controls. Navigation, scroll positions and expanded groups stay local to the editing session. Saved projects retain the existing format.
+
+### Color selection
+
+The five methods use the same pixel filter. **Balance colors** switches the brightness and saturation measurements to HSL. Classic and Gravity also apply a stable hue offset per strip, scaled by chroma, to break up already ordered bands. Hue ordering and the RGB target color distance stay unchanged. Saved variations store the setting separately.
+
+**Show eligible pixels** shows the filter and mask. **Show changes** compares the rendered frame with the clean frame at the same time. Both guides are preview-only. **Saturated colors** is a soft region mask applied after sorting. **Stop at edges** keeps opacity at each destination during sorting, including antialiased edges.
+
+### Advection
+
+Open [Advection.downstream](examples/Advection.downstream) for four variations with built-in images. Distortion sets travel distance, Turbulence stirs the image, Viscosity keeps neighboring colors together, and Detail controls the size of the curls. Shuffle changes the seed.
+
+A worker measures tone, color and opacity on a grid up to 320 pixels on its long side. It builds two velocity fields per image and a full-resolution selection map. WebGL 2 traces each output position back through the changing currents using 28 midpoint steps. It samples the source image directly so seeking to the same time reproduces the same frame without accumulating blur. Stretched regions use extra samples to limit aliasing. Very fine filaments can flicker.
+
+One photo distorts in place by default. With two, both photos follow the same moving coordinates and the incoming colors spread along the folds. A separate forward clock keeps currents turning during recovery and independent linger. Stop at edges anchors the original opacity. Sort through carries opacity with the pigment.
 
 ### Transparent images
 
@@ -94,6 +108,7 @@ Checked items are working features. Open items include prototypes to evaluate, n
 | Experiment | Visual target |
 | --- | --- |
 | Contour sorting · available | Follow contours steers vertical paths sideways by up to one pixel per row. Evaluate across-contour paths and fully horizontal turns separately. |
+| Advection · available | Trace moving currents through the original photo. Let colors curl, fold and carry the next image into view. |
 | Fracture | Start with coherent wide ribbons, split those same ribbons into finer strands and regroup as the incoming image resolves. Keep a stable pattern between frames. |
 | Gravity · available | Settle, Erode, Flow and Attract apply gravity to layers, edges, curved streams and radial paths. Original preserves the earlier behavior. |
 | Crystallization · available | Grow faceted regions from image detail. Sort each region's colors into faces and growth rings. |

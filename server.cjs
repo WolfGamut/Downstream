@@ -21,7 +21,7 @@ function createServer() {
       const name=url.pathname.slice(1)||'index.html';
       if(!files.has(name)||!['GET','HEAD'].includes(req.method)){res.writeHead(404);res.end('Not found');return;}
       res.writeHead(200,{
-        'Content-Type':`${types[path.extname(name)]}; charset=utf-8`,'Cache-Control':'no-store',
+        'Content-Type':`${types[path.extname(name)]}; charset=utf-8`,'Cache-Control':'no-store','X-DNS-Prefetch-Control':'off',
         'X-Content-Type-Options':'nosniff','Cross-Origin-Resource-Policy':'same-origin',
         'Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       });

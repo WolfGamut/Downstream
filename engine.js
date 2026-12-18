@@ -222,8 +222,8 @@
   }
   function colorKey(r, g, b, mode) {
     if (mode === 'brightness') return .2126 * r + .7152 * g + .0722 * b;
+    if (mode === 'saturation') return saturation(r,g,b,false);
     const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
-    if (mode === 'saturation') return max ? d / max : 0;
     if (!d) return 0;
     let h = max === r ? (g - b) / d : max === g ? 2 + (b - r) / d : 4 + (r - g) / d;
     return (h + 6) % 6;
@@ -330,14 +330,15 @@
     return ((paths[4*index]&127)<<8) | paths[4*index+1];
   }
   const METHOD_DEFAULTS = Object.freeze({
-    algorithm:'classic', staggerSeed:0, weight:'light', gravityDirection:'down', cohesion:.6,
+    algorithm:'classic', balanceColors:false, staggerSeed:0, weight:'light', gravityDirection:'down', cohesion:.6,
     gravityBehavior:'settle', gravityPair:'rebuild', erosion:.56, viscosity:.67,
     attraction:'one', pullX:.5, pullY:.5, pullBX:.76, pullBY:.33,
     seedCount:46, growth:.75, crystalSeed:23,
     strandWidth:3, stretch:.42, binding:.72, proximity:.38, flowDirection:'down',
-    colorMode:'migration', colorSpread:.92, colorBlending:.32
+    colorMode:'migration', colorSpread:.92, colorBlending:.32,
+    turbulence:.69, fluidViscosity:.30, fluidDetail:.71, fluidSeed:17
   });
-  const METHODS = ['classic','gravity','crystal','reconstruct'];
+  const METHODS = ['classic','gravity','crystal','reconstruct','advection'];
   // Extra methods encode one source address per destination. RG and BA
   // store 14-bit x and y. The top bit of R marks eligible pixels.
   function address(map,index,source,w,active=true) {
@@ -348,32 +349,63 @@
   function brightness(data,i) {
     return data[i]*.2126+data[i+1]*.7152+data[i+2]*.0722;
   }
+  // HSL gives hues with the same high and low channels the same lightness.
+  // Keep this measurement independent of the motion and of any preview matte.
+  function toneAt(pixels,i,balance) {
+    if(!balance)return brightness(pixels,i);
+    const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+    return .5*(Math.max(r,g,b)+Math.min(r,g,b));
+  }
+  function saturation(r,g,b,balance) {
+    const hi=Math.max(r,g,b),lo=Math.min(r,g,b);
+    if(hi===lo)return 0;
+    return (hi-lo)/(balance?Math.min(hi+lo,510-hi-lo):hi);
+  }
+  // Flat artwork often has adjacent, already ordered bands or identical
+  // saturation keys. Break these up with a hue-dependent offset that stays
+  // fixed along a strip and across all frames. Neutrals are unchanged.
+  function balanceOrder(pixels,i,value,phase){
+    const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+    const chroma=(Math.max(r,g,b)-Math.min(r,g,b))/255;
+    if(!chroma)return value;
+    const direction=Math.cos(phase+colorKey(r,g,b,'hue')*(Math.PI/3));
+    return value+.46*chroma*(.5+.5*direction-value);
+  }
+  function stripPhase(lane){
+    return 2*Math.PI*seededNoise(391,lane);
+  }
   // Empty slots can carry a color during a sort, but have no color of
   // their own. Never use the hidden RGB of a clear pixel as a sort key.
-  function sortTone(pixels,i,through) {
-    const value=brightness(pixels,i);
+  function sortTone(pixels,i,through,balance) {
+    const value=toneAt(pixels,i,balance);
     if(!through||pixels[i+3]===255)return value;
     return value*pixels[i+3]/255;
   }
-  function gravityMass(pixels,i,o) {
-    const value=o.weight==='saturation'?255*colorKey(pixels[i],pixels[i+1],pixels[i+2],'saturation'):brightness(pixels,i);
+  function gravityMass(pixels,i,o,phase) {
+    let value=o.weight==='saturation'?255*saturation(pixels[i],pixels[i+1],pixels[i+2],o.balanceColors):toneAt(pixels,i,o.balanceColors);
+    if(o.balanceColors)value=255*balanceOrder(pixels,i,value/255,phase);
     const mass=o.weight==='dark'?255-value:value;
     return Math.round(o.alphaMode==='through'&&pixels[i+3]!==255?mass*pixels[i+3]/255:mass);
   }
-  function selection(pixels,w,h,o) {
-    const allowed=new Uint8Array(w*h), target=parseInt(o.targetColor?.slice(1),16);
+  // Classic visits pixels in path order. The other methods consume a mask.
+  // Use one predicate so filters and transparency agree across methods.
+  function pixelFilter(o){
+    const target=parseInt(o.targetColor?.slice(1),16);
     const r=target>>16,g=(target>>8)&255,b=target&255;
-    const radius=3*(255*(o.tolerance??1))**2, lo=(o.lower??0)*255,hi=(o.upper??1)*255;
+    const radius=3*(255*(o.tolerance??1))**2,lo=(o.lower??0)*255,hi=(o.upper??1)*255;
+    const through=o.alphaMode==='through';
+    return (pixels,i,v)=>{
+      if(!pixels[i+3])return through;
+      if(v<lo||v>hi)return false;
+      if(o.minSaturation&&saturation(pixels[i],pixels[i+1],pixels[i+2],o.balanceColors)<o.minSaturation)return false;
+      return !o.useColor||(pixels[i]-r)**2+(pixels[i+1]-g)**2+(pixels[i+2]-b)**2<=radius;
+    };
+  }
+  function selection(pixels,w,h,o) {
+    const allowed=new Uint8Array(w*h),accept=pixelFilter(o);
     for(let j=0;j<allowed.length;j++){
-      const i=j*4, v=brightness(pixels,i);
-      if(!pixels[i+3]){
-        if(o.alphaMode==='through')allowed[j]=1;
-        continue;
-      }
-      if(v<lo||v>hi)continue;
-      if(o.minSaturation&&colorKey(pixels[i],pixels[i+1],pixels[i+2],'saturation')<o.minSaturation)continue;
-      if(o.useColor&&(pixels[i]-r)**2+(pixels[i+1]-g)**2+(pixels[i+2]-b)**2>radius)continue;
-      allowed[j]=1;
+      const i=j*4;
+      if(accept(pixels,i,toneAt(pixels,i,o.balanceColors)))allowed[j]=1;
     }
     return allowed;
   }
@@ -450,7 +482,7 @@
       let moment=0;
       for(let x=0;x<lanes;x++){
         const i=horizontal?x*w+y:y*w+x;
-        moment+=(x/lanes-.5)*sortTone(pixels,i*4,o.alphaMode==='through');
+        moment+=(x/lanes-.5)*sortTone(pixels,i*4,o.alphaMode==='through',o.balanceColors);
       }
       bias+=(moment/(lanes*255)-bias)*Math.min(1,22/span);
       const drift=.36*Math.sin(9*v)+.17*Math.sin(24*v+.5)+clamp(4*bias,-.2,.2);
@@ -473,9 +505,10 @@
     const scale=radial?Math.min(w,h):['left','right'].includes(o.gravityDirection)?w:h;
     const band=Math.max(1,Math.round(scale*(erode ? .016 : flow ? .009 : .032)*o.cohesion));
     const across=!radial&&['left','right'].includes(o.gravityDirection)?w:1;
+    const phases=o.balanceColors?Float64Array.from({length:across===1?w:h},(_,i)=>stripPhase(i)):null;
     for(let i=0;i<n;i++){
       const j=i*4;
-      mass[i]=gravityMass(pixels,j,o);
+      mass[i]=gravityMass(pixels,j,o,phases?.[across===1?i%w:Math.floor(i/w)]);
       if(erode){
         const x=i%w,y=Math.floor(i/w),dx=x>0&&x<w-1?4:0,dy=y>0&&y<h-1?w*4:0;
         for(let c=j;c<j+(o.alphaMode==='through'?4:3);c++)edge[i]=Math.max(edge[i],Math.abs(pixels[c+dx]-pixels[c-dx]),Math.abs(pixels[c+dy]-pixels[c-dy]));
@@ -614,9 +647,10 @@
     const sizes=new Uint16Array(w*h), acceleration=new Float32Array(w*h);
     const threshold=255*(1-(o.edgeStop||0))**2;
     const masses=new Uint8Array(w*h);
+    const phases=o.balanceColors?Float64Array.from({length:count},(_,i)=>stripPhase(i)):null;
     for(let i=0;i<masses.length;i++){
       const j=i*4;
-      masses[i]=gravityMass(pixels,j,o);
+      masses[i]=gravityMass(pixels,j,o,phases?.[horizontal?Math.floor(i/w):i%w]);
     }
     const reach=span*1.35;
     const band=Math.max(1,Math.round(span*.04*o.cohesion));
@@ -715,13 +749,13 @@
 
   // Opponent colors, luminance and local contrast. Measure detail at a
   // consistent photo scale instead of matching individual grains.
-  function descriptors(p,w,h,through) {
+  function descriptors(p,w,h,through,balance) {
     const n=w*h,r=Math.max(1,Math.round(Math.min(w,h)/240));
     const tone=new Uint8Array(n),red=new Uint8Array(n),blue=new Uint8Array(n),edge=new Uint8Array(n);
     for(let i=0;i<n;i++){
       const j=4*i;
       const coverage=through?p[j+3]/255:1;
-      tone[i]=Math.round(sortTone(p,j,through));
+      tone[i]=Math.round(sortTone(p,j,through,balance));
       red[i]=((p[j]-p[j+1])*coverage+256)>>1;
       blue[i]=((p[j+2]-p[j+1])*coverage+256)>>1;
     }
@@ -875,7 +909,7 @@
     // Preview workers transfer packed matches. Reuse them on the main
     // thread without running the recursive search a second time.
     const dest=matchedPaths?new Uint32Array(n):
-      matchPixels(descriptors(pixels,w,h,through),descriptors(guide,w,h,through),w,h,mask,o);
+      matchPixels(descriptors(pixels,w,h,through,o.balanceColors),descriptors(guide,w,h,through,o.balanceColors),w,h,mask,o);
     const toneA=new Uint8Array(n),toneB=new Uint8Array(n);
     const slots=new Uint32Array(count),counts=new Uint32Array(lanes+1);
     let next=0;
@@ -887,8 +921,8 @@
         else address(paths,i,dest[i],w,!!mask[i]);
         if(!mask[i])continue;
         slots[next++]=i;
-        toneA[i]=Math.round(sortTone(pixels,j,through));
-        toneB[i]=Math.round(sortTone(guide,4*dest[i],through));
+        toneA[i]=Math.round(sortTone(pixels,j,through,o.balanceColors));
+        toneB[i]=Math.round(sortTone(guide,4*dest[i],through,o.balanceColors));
       }
     }
     counts[lanes]=count;
@@ -988,8 +1022,8 @@
           const x=Math.floor((col+.08+.84*noise(trial*2))*w/n);
           const y=Math.floor((row+.08+.84*noise(trial*2+1))*h/rows);
           const i=y*w+x;
-          const dx=sortTone(pixels,4*(i+Math.min(radius,w-1-x)),through)-sortTone(pixels,4*(i-Math.min(radius,x)),through);
-          const dy=sortTone(pixels,4*(i+Math.min(radius,h-1-y)*w),through)-sortTone(pixels,4*(i-Math.min(radius,y)*w),through);
+          const dx=sortTone(pixels,4*(i+Math.min(radius,w-1-x)),through,o.balanceColors)-sortTone(pixels,4*(i-Math.min(radius,x)),through,o.balanceColors);
+          const dy=sortTone(pixels,4*(i+Math.min(radius,h-1-y)*w),through,o.balanceColors)-sortTone(pixels,4*(i-Math.min(radius,y)*w),through,o.balanceColors);
           const score=dx*dx+dy*dy+noise(32+trial)*56+(mask[i]?140000:0);
           if(score>best){best=score;sx=x;sy=y;}
         }
@@ -1041,7 +1075,7 @@
     const indices=new Uint32Array(total);
     for(let i=0;i<labels.length;i++)if(mask[i])indices[sites[labels[i]].offset++]=i;
     const assign=rankWorkspace(largest);
-    const key=i=>through&&!pixels[4*i+3]?0:1+Math.round(sortTone(pixels,4*i,through)*16);
+    const key=i=>through&&!pixels[4*i+3]?0:1+Math.round(sortTone(pixels,4*i,through,o.balanceColors)*16);
     const times=new Uint8Array(w*h*4);
     for(const site of sites){
       if(site.size<2||site.extent===0)continue;
@@ -1081,12 +1115,166 @@
     if(o.algorithm==='gravity')return newGravity(o)?prepareCollapse(pixels,w,h,o):prepareGravity(pixels,w,h,o);
     return prepareReconstruction(pixels,guide,w,h,o,matchedPaths);
   }
+  function fluidTime(t,o){
+    const custom=o.distortionTiming==='custom',window=custom&&distortionWindow(o.peakAt,o.linger);
+    const eased=custom?0:cubicEase(t,o.curve);
+    const amount=custom?distortionAt(t,window):t<=0||t>=1?0:Math.sin(Math.PI*eased);
+    const exchange=custom ? (t<window.start ? .5*amount : 1-.5*amount) : eased;
+    // The envelope controls travel distance. The clock keeps turning the
+    // current throughout recovery, including a custom peak plateau.
+    const clock=custom?t:.45*t+.55*eased;
+    return {distance:.43*amount*o.strength**1.65,clock,exchange};
+  }
+  function fluidGrid(width,height){
+    const scale=Math.min(1,320/Math.max(width,height));
+    return [Math.max(1,Math.round(width*scale)),Math.max(1,Math.round(height*scale))];
+  }
+  function blurFluid(data,w,h,radius){
+    const tmp=new Float32Array(w*h);
+    function pass(src,dst,n,lines,step,stride){
+      for(let line=0;line<lines;line++){
+        const base=line*stride;
+        let sum=0;
+        for(let i=-radius;i<n;i++){
+          if(i+radius<n)sum+=src[base+(i+radius)*step];
+          if(i>radius)sum-=src[base+(i-radius-1)*step];
+          if(i>=0)dst[base+i*step]=sum/(1+Math.min(i,radius)+Math.min(n-1-i,radius));
+        }
+      }
+    }
+    for(let i=0;i<3;i++){
+      pass(data,tmp,w,h,1,w);
+      pass(tmp,data,h,w,w,1);
+    }
+  }
+  // Add oblique waves at several scales. Differentiating the sum produces
+  // two independent, continuous stirring fields without grid seams.
+  function stir(data,w,h,period,amplitude,seed){
+    const sx=new Float32Array(w),cx=new Float32Array(w);
+    for(let wave=0;wave<6;wave++){
+      const angle=wave*2.4+seededNoise(seed,wave)*.8;
+      const k=2*Math.PI*(.7+.6*seededNoise(seed,wave+10))/period;
+      const phase=6.28*seededNoise(seed,wave+20);
+      for(let x=0;x<w;x++){
+        const a=(x+.5)*k*Math.cos(angle)+phase;
+        sx[x]=Math.sin(a);cx[x]=Math.cos(a);
+      }
+      for(let y=0;y<h;y++){
+        const b=(y+.5)*k*Math.sin(angle);
+        const sy=Math.sin(b)*amplitude/k,cy=Math.cos(b)*amplitude/k;
+        for(let x=0;x<w;x++)data[y*w+x]+=sy*cx[x]+cy*sx[x];
+      }
+    }
+  }
+  // A stream function on a bounded grid keeps the size of the currents
+  // independent of export resolution. Its perpendicular gradient runs
+  // along features and turns around them, including transparent edges.
+  function advectionMap(pixels,width,height,o){
+    const [w,h]=fluidGrid(width,height),n=w*h,span=Math.min(w,h);
+    const {fluidDetail:detail,fluidViscosity:thick,turbulence}=o;
+    const tone=new Float32Array(n),chroma=new Float32Array(n),counts=new Uint32Array(n);
+    const mask=selection(pixels,width,height,o),map=new Uint8Array(pixels.length);
+    let transparent=false;
+    for(let y=0;y<height;y++){
+      const row=Math.floor((y+.5)*h/height)*w;
+      for(let x=0;x<width;x++){
+        const i=y*width+x,j=i*4,k=row+Math.floor((x+.5)*w/width);
+        const coverage=pixels[j+3]/255;
+        tone[k]+=coverage*(.28+.72*toneAt(pixels,j,o.balanceColors)/255);
+        chroma[k]+=coverage*(pixels[j]-.35*pixels[j+1]-.65*pixels[j+2])/255;
+        counts[k]++;
+        map[j]=mask[i]*255;
+        if(coverage<1)transparent=true;
+      }
+    }
+    for(let i=0;i<n;i++){
+      tone[i]/=counts[i];chroma[i]/=counts[i];
+    }
+    const period=Math.max(9,span*.61*Math.pow(.28,detail));
+    const r=Math.max(1,Math.round(period*(.038+.105*thick*thick)));
+    const large=tone.slice();
+    blurFluid(large,w,h,Math.max(1,Math.round(period*.21)));
+    blurFluid(tone,w,h,r);
+    blurFluid(chroma,w,h,r);
+    const fields=new Uint8Array(n*4);
+    for(let layer=0;layer<2;layer++){
+      const psi=new Float32Array(n);
+      for(let i=0;i<n;i++){
+        const edge=layer?chroma[i]*.75-tone[i]*.52:tone[i]+.32*chroma[i];
+        psi[i]=r*edge*3.7+large[i]*period*(layer ? .44 : .26);
+      }
+      // Couple the stirring pattern to broad tones and local color.
+      const seed=o.fluidSeed+layer*113;
+      const force=(.06+.56*turbulence)*(1-.42*thick);
+      const currents=new Float32Array(n);
+      stir(currents,w,h,period*1.9,force,seed);
+      stir(currents,w,h,period,force*.83,seed+37);
+      stir(currents,w,h,period*.43,force*turbulence*(1-thick)*1.05,seed+71);
+      for(let i=0;i<n;i++){
+        psi[i]+=currents[i]*(.83+.34*large[i]+.22*chroma[i]);
+      }
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+        const i=y*w+x;
+        const dx=(psi[i+(x<w-1?1:0)]-psi[i-(x?1:0)])*.5;
+        const dy=(psi[i+(y<h-1?w:0)]-psi[i-(y?w:0)])*.5;
+        const gain=127*(1-.37*thick)/Math.sqrt(1+dx*dx+dy*dy);
+        fields[4*i+2*layer]=128+Math.round(dy*gain);
+        fields[4*i+2*layer+1]=128-Math.round(dx*gain);
+      }
+    }
+    // A broad, irregular arrival time travels with the pigment for A → B.
+    const front=new Float32Array(n);
+    stir(front,w,h,Math.max(6,span*.57),1/Math.max(span,1),o.fluidSeed+53);
+    stir(front,w,h,period,.65/period,o.fluidSeed+68);
+    for(let i=0;i<n;i++)front[i]=clamp(.5+front[i]+.28*(tone[i]-.5));
+    for(let y=0;y<height;y++){
+      const v=clamp((y+.5)*h/height-.5,0,h-1),y0=Math.floor(v),y1=Math.min(h-1,y0+1);
+      for(let x=0;x<width;x++){
+        const u=clamp((x+.5)*w/width-.5,0,w-1),x0=Math.floor(u),x1=Math.min(w-1,x0+1);
+        const a=front[y0*w+x0]*(1-u+x0)+front[y0*w+x1]*(u-x0);
+        const b=front[y1*w+x0]*(1-u+x0)+front[y1*w+x1]*(u-x0);
+        const j=4*(y*width+x);
+        map[j+1]=Math.round(255*(a+(v-y0)*(b-a)));
+        if(transparent&&o.alphaMode==='stop')map[j+2]=255;
+      }
+    }
+    return {map,paths:fields};
+  }
+  // The gallery is built before WebGL links. Evaluate the same midpoint
+  // tracing rule at thumbnail size without compiling a second program on load.
+  function fluidThumbnail(pixels,w,h,map,fields,strength){
+    const result=new Uint8ClampedArray(pixels.length),steps=28;
+    const delta=.43*strength**1.65*Math.min(w,h)/steps;
+    const basis=Array.from({length:steps},(_,i)=>{
+      const angle=((i+.5)/steps-.5)*2.3;
+      return [Math.cos(angle)/127,Math.sin(angle)/127];
+    });
+    const velocity=(x,y,channel,a,b)=>{
+      const at=4*(clamp(Math.floor(y),0,h-1)*w+clamp(Math.floor(x),0,w-1))+channel;
+      const d=channel?Math.min(y,h-y):Math.min(x,w-x);
+      return ((fields[at]-128)*a+(fields[at+2]-128)*b)*smooth(clamp(d/(.085*Math.min(w,h))));
+    };
+    for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+      const pos=4*(j*w+i);
+      let x=i+.5,y=j+.5;
+      for(const [a,b] of basis){
+        const mx=x-.5*delta*velocity(x,y,0,a,b),my=y-.5*delta*velocity(x,y,1,a,b);
+        x-=delta*velocity(mx,my,0,a,b);y-=delta*velocity(mx,my,1,a,b);
+      }
+      const k=4*(clamp(Math.floor(y),0,h-1)*w+clamp(Math.floor(x),0,w-1));
+      const src=map[pos]&&map[k]?k:pos;
+      result.set(pixels.subarray(src,src+4),pos);
+      if(map[pos+2])result[pos+3]=pixels[pos+3];
+    }
+    return result;
+  }
   function buildMethod(pixels,w,h,settings,guide) {
     const o={...METHOD_DEFAULTS,...settings};
     if(o.algorithm==='reconstruct'||o.algorithm==='gravity'){
       const rank=prepareAnimatedSort(pixels,guide,w,h,o);
       return {map:rank(peakAmount(o)),paths:rank.paths||null};
     }
+    if(o.algorithm==='advection')return advectionMap(pixels,w,h,o);
     if(o.algorithm!=='crystal')throw new Error('Unknown sort method.');
     const mask=selection(pixels,w,h,o),map=new Uint8Array(w*h*4);
     return {map,paths:crystalMap(pixels,w,h,o,mask,map)};
@@ -1106,14 +1294,11 @@
   }
   function buildMap(pixels, width, height, options, guide = pixels, paths = null) {
     const map = new Uint8Array(width * height * 4);
-    const lo = options.lower * 255, hi = options.upper * 255;
+    const accept=pixelFilter(options);
     const amount = options.progressive ? clamp(options.strength ?? 1) : 1;
     const limit = Math.max(2, Math.round(height * options.length * (.12 + .88 * amount)));
     const edgeThreshold = 255 * (1 - (options.edgeStop || 0)) ** 2;
     const softThreshold = 255 * (.04 + .96 * amount ** 2);
-    const target = options.useColor ? parseInt(options.targetColor.slice(1), 16) : 0;
-    const tr = target >> 16, tg = (target >> 8) & 255, tb = target & 255;
-    const radius2 = 3 * (255 * (options.tolerance ?? 1)) ** 2;
     const through = options.alphaMode === 'through';
     const seed = options.sortSeed ?? 42;
     const variation = options.variation || 0;
@@ -1133,6 +1318,7 @@
     const stride = bandWidth + gap;
     for (let x = 0; x < width; x += stride) {
       const bandIndex = x / stride;
+      const phase=options.balanceColors?stripPhase(bandIndex):0;
       const bandEnd = Math.min(width, x + bandWidth);
       // Gaps retain their original rows and stay out of the selection.
       for (let c = bandEnd; c < Math.min(x + stride, width); c++) {
@@ -1162,15 +1348,9 @@
           const slot = y * width + column;
           const at = slot * 4;
           const i = paths ? (y * width + pathX(paths,slot))*4 : at;
-          const alpha=pixels[i+3], value=brightness(pixels,i);
-          const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
-          if (!alpha) {
-            if (!through) continue;
-          } else {
-            if (value < lo || value > hi) continue;
-            if (options.minSaturation && colorKey(r,g,b,'saturation') < options.minSaturation) continue;
-            if (options.useColor && (r-tr)**2 + (g-tg)**2 + (b-tb)**2 > radius2) continue;
-          }
+          const alpha=pixels[i+3], value=toneAt(pixels,i,options.balanceColors);
+          if(!accept(pixels,i,value))continue;
+          const r=pixels[i],g=pixels[i+1],b=pixels[i+2];
           const above = paths && y ? ((y-1)*width + pathX(paths,slot-width))*4 : i-width*4;
           if (y && ((paths && (paths[at] & 128)) ||
                     (edgeThreshold < 255 && boundary(guide, i, above, edgeThreshold)) ||
@@ -1179,7 +1359,12 @@
             map[at+3] = 1; // Temporary break flag, replaced with opaque alpha below.
             if (bandWidth > 1) shared = false;
           }
-          let key = options.key === 'brightness' ? value : colorKey(r,g,b,options.key);
+          let key = options.key === 'brightness' ? value :
+            options.key==='saturation' ? saturation(r,g,b,options.balanceColors) : colorKey(r,g,b,options.key);
+          if(options.balanceColors&&alpha&&options.key!=='hue'){
+            const scale=options.key==='brightness'?255:1;
+            key=scale*balanceOrder(pixels,i,key/scale,phase);
+          }
           // Keep clear and nearly clear edge samples together, ahead of
           // even solid black. Otherwise antialiasing cuts holes into a fill.
           if (through && alpha < 255) key = alpha < 128 ? (alpha-128)/128 : key*alpha/255;
@@ -1273,11 +1458,12 @@
       ['original','settle','erode','flow','attract'].includes(s.gravityBehavior)&&
       ['one','two','travel'].includes(s.attraction)&&['rebuild','down'].includes(s.gravityPair)&&
       ['erosion','viscosity','pullX','pullY','pullBX','pullBY'].every(key=>between(s[key]))&&
+      between(s.turbulence)&&between(s.fluidViscosity)&&between(s.fluidDetail)&&integer(s.fluidSeed,1,999999)&&
       integer(s.seedCount,3,240) && integer(s.crystalSeed,1,999999) && between(s.growth) &&
       integer(s.strandWidth,1,64)&&between(s.stretch)&&between(s.binding)&&between(s.proximity)&&
       ['down','up','left','right'].includes(s.flowDirection)&&
       ['migration','original'].includes(s.colorMode)&&between(s.colorSpread)&&between(s.colorBlending));
-    requireValue(s && ['descending','mirror','progressive','useColor','eventsOnly','maskSort','followPhoto']
+    requireValue(s && ['descending','mirror','progressive','useColor','balanceColors','eventsOnly','maskSort','followPhoto']
       .every(key=>typeof s[key] === 'boolean'));
     requireValue(['strength','lower','upper','minSaturation','tolerance','edgeStop','variation','contour','glitchAmount',
       'focusX','focusY','glitchDensity',...GLITCH_FIELDS].every(key=>between(s[key])));
@@ -1290,7 +1476,7 @@
       integer(s.glitchSeed,1,9999) && typeof s.targetColor === 'string' && /^#[a-f0-9]{6}$/i.test(s.targetColor));
     requireValue(['down','still'].includes(s.movement) && ['linked','custom'].includes(s.distortionTiming) &&
       ['brightness','hue','saturation'].includes(s.key) && ['self','other'].includes(s.edgeSource) &&
-      ['all','inside','outside','paint','invert','edges','lights','darks'].includes(s.scope) &&
+      ['all','inside','outside','paint','invert','edges','lights','darks','saturated'].includes(s.scope) &&
       ['flow','bursts'].includes(s.glitchRhythm) && [...Object.keys(EASING_PRESETS),'custom'].includes(s.easing));
     requireValue(list(s.curve,4) && s.curve.length===4 && s.curve.every(v=>between(v)));
     requireValue(list(s.events,MAX_EVENTS));
@@ -1379,7 +1565,7 @@
     requireValue(offset===file.size);
     return {current:meta.current,variations:meta.variations,sources};
   }
-  root.FlowEngine = { METHOD_DEFAULTS, METHODS, prepareAnimatedSort, animatedAmount, gravityTime, peakAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions, EXPORT_FPS,
+  root.FlowEngine = { METHOD_DEFAULTS, METHODS, fluidGrid, fluidTime, fluidThumbnail, prepareAnimatedSort, animatedAmount, gravityTime, peakAmount, prepareReconstruction, transportTime, packProject, unpackProject, MAX_VARIATIONS, clamp, smooth, timeline, distortionWindow, distortionAt, buildSort, buildMap, buildFeatures, fittedRect, colorKey, seededNoise, glitchEnvelope, exportDimensions, EXPORT_FPS,
     EASING_SAMPLES, EASING_PRESETS, normalizeCurve, cubicEase, buildEasingLut,
     LOOKS, LOOK_FIELDS, GLITCH_FIELDS, EVENT_TYPES, MAX_EVENTS, eventEnvelope, eventLevels, temporalEventData, eventWindow, eventLanes, effectValues };
   if (typeof module !== 'undefined') module.exports = root.FlowEngine;

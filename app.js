@@ -23,7 +23,7 @@
   const settings = { ...structuredClone(defaults), glitchAmount:0,
     ...Object.fromEntries(GLITCH_FIELDS.map(field=>[field,0])), lookScale:1, focusX:.5,focusY:.5,focusSize:.35,scope:'all',maskSort:true,followPhoto:false,
     blockSize: 64, freezeLength: .18, glitchDensity: .65, glitchRhythm: 'flow', glitchSeed: 42, eventsOnly: false, events: [] };
-  const state = { picking:null, images: [], sources:[{name:'Sample A',file:null},{name:'Sample B',file:null}], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
+  const state = { guide:false, picking:null, images: [], sources:[{name:'Sample A',file:null},{name:'Sample B',file:null}], frames: [], maps: [], easingTexture: null, two: false, playing: true, time: 0, last: performance.now(), export: null, renderScale: 1, loading: 0, imageLoads: [0, 0], eventSerial: 0, selectedEvent: null };
   const originalSettings=structuredClone(settings);
   const vertex = `#version 300 es
     in vec2 position;
@@ -35,7 +35,8 @@
     precision highp int;
     in vec2 uv;
     out vec4 color;
-    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB;
+    uniform highp sampler2D imageA, imageB, mapA, mapB, easeLut, fieldA, fieldB, paintMask, pathA, pathB, fluidLookup;
+    uniform bool fluidPair;
     uniform bool curved,gravityPair,gravityRadial,gravityDual,gravityTravel;
     uniform vec4 pullPoints;
     uniform int method;
@@ -43,7 +44,7 @@
     uniform vec2 strandDirection;
     uniform float strandWidth, colorSpread, colorBlending;
     uniform float contourAmount;
-    uniform bool maskSort,followPhoto,classicEase,showRange,bypass,inPlace,independent,keepAlpha;
+    uniform bool lockAlpha,balanceColors,maskSort,followPhoto,classicEase,showRange,showChanges,bypass,inPlace,independent,keepAlpha;
     uniform vec2 peakWindow;
     uniform float movementDelay;
     uniform vec2 size, focusPoint;
@@ -120,10 +121,23 @@
     const vec3 matte=vec3(.13,.135,.15);
     // Mix coverage with the same weights and coordinates as the colors.
     // Premultiplication keeps the preview matte out of transparent edges.
-    vec4 photo(vec2 coord,bool arriving) {
-      vec4 pixel=arriving?texture(imageB,coord):texture(imageA,coord);
+    vec4 compositePixel(vec4 pixel) {
       if(keepAlpha)return vec4(pixel.rgb*pixel.a,pixel.a);
       return vec4(mix(matte,pixel.rgb,pixel.a),1.0);
+    }
+    vec4 photo(vec2 coord,bool arriving) {
+      return compositePixel(arriving?texture(imageB,coord):texture(imageA,coord));
+    }
+    // At a protected cutout edge the destination owns the coverage.
+    // Read the source RGB before compositing so the matte never travels.
+    vec4 sortedPhoto(vec2 dest,vec2 src,bool arriving){
+      vec4 ink=arriving?texture(imageB,src):texture(imageA,src);
+      if(lockAlpha){
+        vec4 base=arriving?texture(imageB,dest):texture(imageA,dest);
+        if(ink.a==0.0)ink.rgb=base.rgb;
+        ink.a=base.a;
+      }
+      return compositePixel(ink);
     }
     vec3 onMatte(vec4 pixel) {
       return pixel.rgb+matte*(1.0-pixel.a);
@@ -141,11 +155,21 @@
       if(p<peakWindow.x)return .5*smoothstep(0.0,peakWindow.x,p);
       return .5+.5*smoothstep(peakWindow.y,1.0,p);
     }
-    // Follow both tiles, without band delays, to get an uninterrupted profile.
+    // All conveyor samples share the same transition, even at different offsets.
+    float conveyorBlend;
     vec4 conveyor(vec2 q,float p) {
-      if(method==3)return mix(photo(q,false),photo(q,true),pairTime(progress));
-      if(gravityPair)return mix(photo(q,false),photo(q,true),gravityPhase(progress));
+      if(method==3||gravityPair||fluidPair)return mix(photo(q,false),photo(q,true),conveyorBlend);
       return photo(vec2(q.x,fract(q.y-p)),q.y<p);
+    }
+    // Compare against the same clean frame as Compare, including travel.
+    // Swaps between identical colors should stay dark in this view.
+    vec4 displayPixel(vec4 result){
+      if(!showChanges)return outputPixel(result);
+      vec3 original=conveyor(uv,travelAt(progress)).rgb;
+      vec3 delta=abs(result.rgb-original);
+      float changed=max(delta.r,max(delta.g,delta.b));
+      vec3 base=vec3(dot(original,lumaWeights)*.22);
+      return vec4(mix(base,vec3(1.0,.53,.21),smoothstep(.5/255.0,.09,changed)),1.0);
     }
     float region(vec2 coord,float p) {
       if(scope==0)return 1.0;
@@ -154,13 +178,31 @@
         float inside=1.0-smoothstep(.68*focusSize,focusSize,d);
         return scope==1?inside:1.0-inside;
       }
-      if(scope>=6){
+      if(scope==6||scope==7){
         vec2 q=followPhoto?vec2(coord.x,fract(coord.y-p)):coord;
         float paint=texture(paintMask,q).a;
         return scope==6?paint:1.0-paint;
       }
       vec2 q=vec2(coord.x,fract(coord.y-p));
       if(scope==3)return features(q,coord.y<p).a;
+      // Use the original straight RGB for color measurements. A transparent
+      // export and the composited preview must make the same selection.
+      if(balanceColors||scope==8){
+        vec4 raw;
+        if(method==3||gravityPair||fluidPair){
+          vec4 a=texture(imageA,q),b=texture(imageB,q);
+          raw=mix(vec4(a.rgb*a.a,a.a),vec4(b.rgb*b.a,b.a),conveyorBlend);
+          raw.rgb/=max(raw.a,.00001);
+        }else raw=coord.y<p?texture(imageB,q):texture(imageA,q);
+        if(raw.a==0.0)return 0.0;
+        float hi=max(raw.r,max(raw.g,raw.b)),lo=min(raw.r,min(raw.g,raw.b));
+        if(scope==8){
+          float denom=balanceColors?min(hi+lo,2.0-hi-lo):hi;
+          return smoothstep(.15,.75,(hi-lo)/max(.00001,denom));
+        }
+        float light=smoothstep(.27,.73,.5*(hi+lo));
+        return scope==4?light:1.0-light;
+      }
       float light=smoothstep(.27,.73,dot(onMatte(conveyor(coord,p)),lumaWeights));
       return scope==4?light:1.0-light;
     }
@@ -240,7 +282,47 @@
       float offset=strandPhase(floor(lane/3.0))-.5;
       float weight=clamp(.19+.56*depth+.26*offset+.14*(dot(b-a,strandDirection)),.1,.9);
       float k=smoothstep(weight-.095,weight+.095,t);
-      return mix(photo(a,false),photo(b,true),mix(t,k,strength));
+      return mix(sortedPhoto(q,a,false),sortedPhoto(q,b,true),mix(t,k,strength));
+    }
+    // Average a narrow set of samples only where a stretched filament
+    // crosses several source pixels. Flat and resting areas stay pixel sharp.
+    vec4 pigment(vec2 q,vec2 src,vec2 spread,bool arriving,float allowed,bool lockCoverage){
+      if(lockCoverage){
+        // Keep antialiased opacity anchored to the original silhouette.
+        vec4 fixedEdge=arriving?texture(imageB,q):texture(imageA,q);
+        if(allowed>.5)fixedEdge.rgb=arriving?texture(imageB,src).rgb:texture(imageA,src).rgb;
+        return compositePixel(fixedEdge);
+      }
+      vec4 center=photo(mix(q,src,allowed),arriving);
+      if(allowed<.5 || dot(spread*size,spread*size)<.24)return center;
+      vec2 lo=src-spread,hi=src+spread;
+      float keepLo=arriving?texture(mapB,lo).r:texture(mapA,lo).r;
+      float keepHi=arriving?texture(mapB,hi).r:texture(mapA,hi).r;
+      return center+.3*((photo(lo,arriving)-center)*keepLo+(photo(hi,arriving)-center)*keepHi);
+    }
+    // Both photos share a moving coordinate system. The irregular boundary
+    // between them follows that same path, carrying the incoming color with it.
+    vec4 advect(vec2 q,float p){
+      float travel=fluidPair?0.0:travelAt(p);
+      q.y=fract(q.y-travel);
+      vec4 bytes=floor(texture(fluidLookup,q)*255.0+.5);
+      vec2 src=(bytes.xy*256.0+bytes.zw)/65535.0;
+      vec3 a=texture(mapA,q).rgb;
+      vec2 movedA=texture(mapA,src).rg;
+      float allowA=step(.5,min(a.r,movedA.r));
+      vec2 dx=dFdx(src),dy=dFdy(src);
+      vec2 spread=(dot(dx*size,dx*size)>dot(dy*size,dy*size)?dx:dy)*.32;
+      if(dot(spread,spread)>.04)spread=vec2(0.0); // Conveyor seam.
+      vec4 first=pigment(q,src,spread,false,allowA,a.b>.5);
+      if(!fluidPair)return first;
+      vec3 b=texture(mapB,q).rgb;
+      vec2 movedB=texture(mapB,src).rg;
+      float allowB=step(.5,min(b.r,movedB.r));
+      vec4 second=pigment(q,src,spread,true,allowB,b.b>.5);
+      float t=gravityPhase(p);
+      float center=.09+.82*(.65*movedA.g+.35*movedB.g);
+      float arrival=smoothstep(center-.09,center+.09,t);
+      return mix(first,second,mix(t,arrival,smoothstep(0.0,.65,strength)*max(allowA,allowB)));
     }
     // A plain sort path is also the base under the spatial mask.
     vec4 flowSample(vec2 coordinate, float phase, float offsetAmount) {
@@ -265,6 +347,7 @@
       if(!curved && sortGap>0.0 && coordinate.x*size.x >= left+sortWidth) p=phase;
       if(offsetAmount>0.0&&random(stripKey(coordinate)+227.0)<glitchDensity)
         p=pow(p,exp2((random(stripKey(coordinate)+751.0)*2.0-1.0)*3.0*offsetAmount));
+      if(method==4)return advect(coordinate,p);
       if(method==3){
         // mapA maps a screen slot to a particle. pathA stores its permanent
         // endpoint in B. Both photographs follow the same moving particle.
@@ -272,7 +355,7 @@
         vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
         vec4 pair=floor(texture(pathA,source)*255.0+.5);
         vec2 target=(mod(pair.rb,64.0)*256.0+pair.ga+.5)/size;
-        vec4 a=photo(source,false),b=photo(target,true);
+        vec4 a=sortedPhoto(coordinate,source,false),b=sortedPhoto(coordinate,target,true);
         float t=pairTime(p);
         if(colorSpread>=0.0){
           if(bytes.r<128.0)return mix(a,b,t);
@@ -301,14 +384,14 @@
         vec4 bytes=floor(encoded*255.0+.5);
         vec2 source=(mod(bytes.rb,64.0)*256.0+bytes.ga+.5)/size;
         float amount=strength*envelope;
-        if(method==1)return photo(source,arriving);
+        if(method==1)return sortedPhoto(localUV,source,arriving);
         vec2 front=arriving?texture(pathB,localUV).rg:texture(pathA,localUV).rg;
         float arrival=dot(front,vec2(65280.0,255.0))/65535.0;
         float delay=.93*growthDelay*arrival;
         float span=1.0-.93*growthDelay;
         float t=smoothstep(delay,delay+span,amount);
         // Grow out from each nucleus without sampling through another cell.
-        return mix(photo(localUV,arriving),photo(source,arriving),t);
+        return mix(photo(localUV,arriving),sortedPhoto(localUV,source,arriving),t);
       }
       float sortedY = (encoded.r*255.0*256.0 + encoded.g*255.0)/65535.0;
       sortedY = (sortedY*(size.y-1.0)+0.5)/size.y;
@@ -320,7 +403,7 @@
         vec4 path=arriving?texture(pathB,point):texture(pathA,point);
         sampleUV.x=pathColumn(path.rg);
       }
-      return photo(sampleUV,arriving);
+      return sortedPhoto(localUV,sampleUV,arriving);
     }
     vec4 flowSample(vec2 coordinate, float phase) {
       return flowSample(coordinate,phase,timeDisplace);
@@ -449,6 +532,8 @@
     }
     void main() {
       if(method==-1){color=texture(imageA,uv);return;}
+      if(method==3)conveyorBlend=pairTime(progress);
+      else if(gravityPair||fluidPair)conveyorBlend=gravityPhase(progress);
       // Every disturbance is derived from timeline position and seed, never previous draws.
       if(bypass){color=conveyor(uv,travelAt(progress));return;}
       if(showRange){
@@ -464,18 +549,23 @@
         return;
       }
       if(progress<=0.0||progress>=1.0){
-        color=outputPixel(photo(uv,progress>=1.0));
+        color=displayPixel(photo(uv,progress>=1.0));
         return;
       }
       float position=travelAt(progress);
-      float mask=region(uv,position);
+      float mask=region(uv,position);`;
+  // The driver can inline the whole sort at every FX sample. Keep just
+  // one sample in the initial program, with the same timing and masks.
+  const sortFragment=fragment+`
+      vec4 result=flowSample(uv,progress,0.0);
+      if(maskSort&&mask<1.0)result=mix(conveyor(uv,position),result,mask);
+      color=displayPixel(result);
+    }
+  `;
+  const effectsFragment=fragment+`
       vec4 background=vec4(0.0);
       if(mask<1.0)background=maskSort?conveyor(uv,position):flowSample(uv,progress,0.0);
-      if(mask<=0.0){color=outputPixel(background);return;}
-      if(damage<=0.0||glitchDensity<=0.0){
-        color=outputPixel(mix(background,flowSample(uv,progress,0.0),mask));
-        return;
-      }
+      if(mask<=0.0){color=displayPixel(background);return;}
       float phase=motionPhase(uv);
       float travel=travelAt(phase);
       float power=damage*glitchDensity;
@@ -551,32 +641,148 @@
         result.rgb+=power*glassAmount*(refraction+facet.y*(.32+refraction))*result.a;
       }
       if(mask<1.0)result=mix(background,result,mask);
-      color = outputPixel(result);
+      color=displayPixel(result);
     }
   `;
-  function compile(type, code) {
-    const shader = gl.createShader(type); gl.shaderSource(shader, code); gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
-    return shader;
-  }
-  let program;
-  try {
-    program = gl.createProgram();
-    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertex));
-    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragment));
+  const parallel=gl.getExtension('KHR_parallel_shader_compile');
+  function linkProgram(source) {
+    const program=gl.createProgram();
+    for(const [type,code] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,source]]){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,code);gl.compileShader(shader);
+      gl.attachShader(program,shader);gl.deleteShader(shader);
+    }
+    gl.bindAttribLocation(program,0,'position');
     gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
-    gl.useProgram(program);
-  } catch (error) { $('status').textContent = `Could not start the renderer: ${error.message}`; return; }
+    return program;
+  }
+  // Start linking while the CPU prepares the sample images and sort maps.
+  const sortProgram=linkProgram(sortFragment);
   const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
-  const position = gl.getAttribLocation(program, 'position');
-  gl.enableVertexAttribArray(position); gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
-  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB'];
-  const flags=['keepAlpha','classicEase','showRange','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
-  const uniforms = Object.fromEntries([...samplers,'method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','staggerSeed','staggerPhase','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'].map(name => [name, gl.getUniformLocation(program, name)]));
-  samplers.forEach((name, i) => gl.uniform1i(uniforms[name], i));
-  flags.forEach(name=>uniforms[name]=gl.getUniformLocation(program,name));
+  gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  const samplers=['imageA','imageB','mapA','mapB','easeLut','fieldA','fieldB','paintMask','pathA','pathB','fluidLookup'];
+  const flags=['lockAlpha','balanceColors','keepAlpha','classicEase','showRange','showChanges','bypass','inPlace','independent','curved','gravityPair','gravityRadial','gravityDual','gravityTravel'];
+  function renderer(program){
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS)){
+      const logs=(gl.getAttachedShaders(program)||[]).map(shader=>gl.getShaderInfoLog(shader));
+      logs.push(gl.getProgramInfoLog(program));
+      gl.deleteProgram(program);
+      throw new Error(logs.filter(Boolean).join('\n')||'Shader link failed.');
+    }
+    gl.useProgram(program);
+    const names=[...samplers,...flags,'fluidPair','pair','distanceScale','clockTime','exchange','method','pullPoints','strandDirection','strandWidth','colorSpread','colorBlending','growthDelay','size','progress','strength','stagger','staggerSeed','staggerPhase','sortWidth','sortGap','contourAmount','peakWindow','movementDelay','pixelScale','damage',...GLITCH_FIELDS,'blockSize','freezeLength','glitchDensity','glitchSeed','timedEvents[0]','focusPoint','focusSize','lookScale','scope','maskSort','followPhoto'];
+    const uniforms=Object.fromEntries(names.map(name=>[name,gl.getUniformLocation(program,name)]));
+    samplers.forEach((name,i)=>gl.uniform1i(uniforms[name],i));
+    return {program,uniforms};
+  }
+  let sortRenderer,fxRenderer,fxStarted=false,fxError='';
+  // Link only on demand. Reloading with a link in flight can block the
+  // next page while Chrome tears down the old graphics context.
+  function prepareEffects(){
+    if(fxStarted)return;
+    fxStarted=true;
+    const program=linkProgram(effectsFragment);
+    function check(){
+      if(gl.isContextLost())return;
+      // Even querying LINK_STATUS or a uniform too early can stall the page.
+      if(parallel&&!gl.getProgramParameter(program,parallel.COMPLETION_STATUS_KHR)){
+        setTimeout(check,50);return;
+      }
+      try{fxRenderer=renderer(program);}
+      catch(error){fxError='Could not prepare FX. '+error.message;}
+      updateAvailability();
+      if(state.export||buildingPreview)return;
+      scheduleThumbnails();render();
+    }
+    setTimeout(check,0);
+  }
+
+  // Integrate trajectories into a lookup texture once per frame. Keeping
+  // this out of flowSample avoids tracing every echo and FX tap separately.
+  // The lookup stores coordinates, never blurred or previously rendered color.
+  const fluidFragment=`#version 300 es
+    precision highp float;
+    uniform highp sampler2D pathA,pathB;
+    uniform vec2 size;
+    uniform float distanceScale,clockTime,exchange;
+    uniform bool pair;
+    out vec4 color;
+    vec2 velocity(vec2 q,vec2 basis){
+      vec4 v=texture(pathA,q);
+      if(pair)v=mix(v,texture(pathB,q),exchange);
+      v=(v*255.0-128.0)/127.0;
+      vec2 rim=min(q,1.0-q)*size/min(size.x,size.y);
+      return (basis.x*v.xy+basis.y*v.zw)*smoothstep(vec2(0),vec2(.085),rim);
+    }
+    void main(){
+      // Texture row zero is the top of the image, including in this target.
+      vec2 q=gl_FragCoord.xy/size;
+      const int steps=28;
+      vec2 dt=distanceScale*min(size.x,size.y)/(size*float(steps));
+      for(int i=0;i<steps;i++){
+        float s=(float(i)+.5)/float(steps);
+        float angle=(clockTime-.5)*4.2+(s-.5)*2.3;
+        vec2 basis=vec2(cos(angle),sin(angle));
+        vec2 mid=q-.5*dt*velocity(q,basis);
+        q-=dt*velocity(mid,basis);
+      }
+      vec2 code=floor(clamp(q,0.0,1.0)*65535.0+.5);
+      color=vec4(floor(code/256.0),mod(code,256.0))/255.0;
+    }
+  `;
+  let fluidRenderer,fluidTarget;
+  function releaseFlow(){
+    if(!fluidTarget)return;
+    gl.deleteFramebuffer(fluidTarget.fbo);
+    gl.deleteTexture(fluidTarget.lookup);
+    fluidTarget=null;
+  }
+  function traceFlow(width,height,a,b,phase,options){
+    if(!fluidRenderer)fluidRenderer=renderer(linkProgram(fluidFragment));
+    // The six FX swatches sample the same underlying trajectories.
+    const {distance,clock,exchange}=FlowEngine.fluidTime(phase,options);
+    if(fluidTarget&&fluidTarget.width===width&&fluidTarget.height===height&&
+       fluidTarget.a===a&&fluidTarget.b===b&&fluidTarget.distance===distance&&
+       fluidTarget.clock===clock&&fluidTarget.exchange===exchange)return fluidTarget.lookup;
+    const {program,uniforms}=fluidRenderer;
+    gl.useProgram(program);
+    if(!fluidTarget||fluidTarget.width!==width||fluidTarget.height!==height){
+      releaseFlow();
+      const lookup=texture(null,width,height), fbo=gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,lookup,0);
+      fluidTarget={lookup,fbo,width,height};
+      if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);releaseFlow();
+        throw new Error('Could not allocate the flow map. Try a smaller size.');
+      }
+    }
+    const {lookup,fbo}=fluidTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+    gl.viewport(0,0,width,height);
+    gl.uniform2f(uniforms.size,width,height);
+    gl.uniform1f(uniforms.distanceScale,distance);
+    gl.uniform1f(uniforms.clockTime,clock);
+    gl.uniform1f(uniforms.exchange,exchange);
+    gl.uniform1i(uniforms.pair,Number(a!==b));
+    gl.activeTexture(gl.TEXTURE8);gl.bindTexture(gl.TEXTURE_2D,a);
+    gl.activeTexture(gl.TEXTURE9);gl.bindTexture(gl.TEXTURE_2D,b);
+    gl.disable(gl.DITHER);
+    gl.drawArrays(gl.TRIANGLES,0,6);
+    gl.enable(gl.DITHER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    Object.assign(fluidTarget,{a,b,distance,clock,exchange});
+    return lookup;
+  }
+  function pathTexture(paths,w,h,method){
+    if(!paths)return null;
+    if(method!=='advection')return texture(paths,w,h);
+    const field=texture(paths,...FlowEngine.fluidGrid(w,h));
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    return field;
+  }
 
   function texture(data, width, height) {
     const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -654,9 +860,12 @@
     return useOtherEdges() ? state.frames[1-index].data.data : undefined;
   }
   const animatedSort=method=>method==='gravity'||method==='reconstruct';
+  const canCache=method=>animatedSort(method)||method==='advection';
+  const fluidPair=()=>settings.algorithm==='advection'&&state.two;
   const gravity=()=>settings.algorithm==='gravity';
   const rebuildPair=()=>state.two&&gravity()&&settings.gravityPair==='rebuild';
   function rebuildMaps(mapped=null) {
+    if(settings.algorithm!=='advection')releaseFlow();
     state.maps.forEach(map=>{
       gl.deleteTexture(map.sort);
       if(map.path)gl.deleteTexture(map.path);
@@ -682,7 +891,7 @@
       }
       frame.eligible=visible?count/visible:0;
       return {algorithm:settings.algorithm,rank,amount:peakAmount(settings),buffer:rank?map:null,
-        sort:texture(map,canvas.width,canvas.height),path:paths?texture(paths,canvas.width,canvas.height):null};
+        sort:texture(map,canvas.width,canvas.height),path:pathTexture(paths,canvas.width,canvas.height,settings.algorithm)};
     });
     $('sortBusy').hidden=true;
     updateSortNotice();
@@ -735,7 +944,7 @@
     if(!pendingMaps)return;
     cancelPreviewMaps();rebuildMaps();
   }
-  const inPlace=()=>rebuildPair()||(!state.two&&settings.movement==='still');
+  const inPlace=()=>rebuildPair()||fluidPair()||(!state.two&&settings.movement==='still');
   const independent=()=>settings.distortionTiming==='custom';
   const reconstructing=()=>settings.algorithm==='reconstruct';
   const stationary=()=>inPlace()||reconstructing();
@@ -754,6 +963,17 @@
     const preview=!thumbnail&&!state.export&&!buildingPreview;
     const picking=preview&&state.picking!==null;
     if(picking)frame={...frame,outgoing:state.picking,incoming:state.picking,progress:0};
+    const ma=state.maps[frame.outgoing]||state.maps[0],mb=state.maps[frame.incoming]||state.maps[0];
+    const fluid=ma.algorithm==='advection';
+    let lookup=ma.sort;
+    if(fluid&&frame.progress>0&&frame.progress<1&&!(preview&&(state.comparing||state.guide==='eligible'))){
+      const w=thumbnail?Math.max(1,Math.round(canvas.width*state.renderScale)):canvas.width;
+      const h=thumbnail?Math.max(1,Math.round(canvas.height*state.renderScale)):canvas.height;
+      lookup=traceFlow(w,h,ma.path,mb.path,frame.progress,settings);
+    }
+    const {damage,levels,timing}=effectValues(fx,frame,state.time/total());
+    const {program,uniforms}=fxRenderer&&damage>0&&fx.glitchDensity>0?fxRenderer:sortRenderer;
+    gl.useProgram(program);
     gl.uniform1i(uniforms.classicEase,Number(settings.easing==='smooth'));
     gl.uniform1i(uniforms.inPlace,Number(inPlace()));
     gl.uniform1i(uniforms.keepAlpha,Number(!!state.export?.transparent));
@@ -762,11 +982,10 @@
     gl.uniform2f(uniforms.peakWindow,start,end);
     gl.uniform1f(uniforms.movementDelay,motionDelay());
     gl.uniform1i(uniforms.bypass,Number(preview&&!!state.comparing));
-    gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&!!state.showRange));
+    gl.uniform1i(uniforms.showRange,Number(preview&&!picking&&state.guide==='eligible'));
+    gl.uniform1i(uniforms.showChanges,Number(preview&&!picking&&state.guide==='changes'));
     const a=state.frames[frame.outgoing],b=state.frames[frame.incoming];
-    // A single-photo Gravity edit prepares only A. It can remain on
-    // screen briefly while a two-photo method is loading its maps.
-    const ma=state.maps[frame.outgoing]||state.maps[0],mb=state.maps[frame.incoming]||state.maps[0];
+    gl.uniform1i(uniforms.fluidPair,Number(fluid&&state.two));
     const classic=ma.algorithm==='classic';
     if(ma.rank&&ma.algorithm===settings.algorithm&&frame.progress>0&&!picking){
       const amount=animatedAmount(frame.progress,settings);
@@ -793,7 +1012,7 @@
     gl.uniform1f(uniforms.growthDelay,settings.growth);
     gl.uniform1i(uniforms.curved,Number(classic&&!!ma.path));
     gl.uniform1f(uniforms.contourAmount,settings.contour);
-    [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort]
+    [a.texture,b.texture,ma.sort,mb.sort,state.easingTexture,a.field,b.field,maskTexture,ma.path||ma.sort,mb.path||mb.sort,lookup]
       .forEach((tex,i)=>{gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,tex);});
     gl.uniform2f(uniforms.size,canvas.width,canvas.height);
     gl.uniform1f(uniforms.progress,frame.progress);gl.uniform1f(uniforms.strength,ma.algorithm==='reconstruct'?1:settings.strength);
@@ -807,10 +1026,11 @@
     gl.uniform2f(uniforms.focusPoint,fx.focusX,fx.focusY);
     gl.uniform1f(uniforms.focusSize,fx.focusSize);
     gl.uniform1f(uniforms.lookScale,fx.lookScale);
-    gl.uniform1i(uniforms.scope,['all','inside','outside','edges','lights','darks','paint','invert'].indexOf(fx.scope));
+    gl.uniform1i(uniforms.scope,['all','inside','outside','edges','lights','darks','paint','invert','saturated'].indexOf(fx.scope));
     gl.uniform1i(uniforms.maskSort,Number(fx.maskSort));
+    gl.uniform1i(uniforms.balanceColors,Number(settings.balanceColors));
+    gl.uniform1i(uniforms.lockAlpha,Number(settings.alphaMode==='stop'));
     gl.uniform1i(uniforms.followPhoto,Number(fx.followPhoto));
-    const {damage,levels,timing}=effectValues(fx,frame,state.time/total());
     gl.uniform1f(uniforms.damage,damage);
     GLITCH_FIELDS.forEach(name=>gl.uniform1f(uniforms[name],levels[name]));
     ['blockSize','freezeLength','glitchDensity','glitchSeed'].forEach(name=>gl.uniform1f(uniforms[name],fx[name]));
@@ -854,22 +1074,28 @@
     }
   }
   $('peak').onclick=()=>{
-    if(state.showRange)showRange(false);
+    if(state.guide==='eligible')showGuide(false);
     if(state.peak){
       const {position,playing}=state.peak;
       clearPeak();state.time=position*total();playState(playing);
     }else previewPeak();
     render();
   };
-  function showRange(on){
-    state.showRange=on;
-    $('showRange').setAttribute('aria-pressed',String(on));
-    $('showRange').textContent=on?'Hide eligible pixels':'Show eligible pixels';
-    if(on){placePoints(false);editFocus(false);}
+  const guides=[['showRange','eligible','eligible pixels'],['showChanges','changes','changes']];
+  function showGuide(mode){
+    state.guide=mode;
+    for(const [id,value,label] of guides){
+      const active=mode===value;
+      $(id).setAttribute('aria-pressed',String(active));
+      $(id).textContent=(active?'Hide ':'Show ')+label;
+    }
+    if(mode){placePoints(false);editFocus(false);}
     updateCanvasTools();
     render();
   }
-  $('showRange').onclick=()=>showRange(!state.showRange);
+  for(const [id,mode] of guides){
+    $(id).onclick=()=>showGuide(state.guide===mode?false:mode);
+  }
   // Navigation is session UI. Never change the edit, playhead or cache just
   // because a panel was opened. Each tool keeps its own scroll position.
   const panelScroll=new WeakMap();
@@ -882,7 +1108,7 @@
   $('methodPicker').onclick=()=>methodGallery($('algorithms').hidden);
   function finishEditing(){
     if(state.picking!==null)stopPicking();
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     if(!gravityOverlay.hidden)placePoints(false);
     if(!overlay.hidden)editFocus(false);
   }
@@ -892,7 +1118,7 @@
     const panel=panelFor(tab);
     const scroller=panel.closest('.control-section');
     if(previous!==tab){
-      finishEditing();
+      if(!state.guide||!['pixelsTab','regionTab'].includes(tab.id))finishEditing();
       methodGallery(false);
       const oldPanel=panelFor(previous);
       panelScroll.set(oldPanel,oldPanel.closest('.control-section').scrollTop);
@@ -933,7 +1159,7 @@
     else{
       openInspector('selectionTab',target==='paint'?'regionTab':'pixelsTab');
       if(target==='paint')editFocus(true);
-      else showRange(true);
+      else showGuide('eligible');
     }
   };
   let previewCache=null,buildingPreview=null;
@@ -951,14 +1177,15 @@
     const cache=previewCache;
     if(!cache)return false;
     if(cache.key!==JSON.stringify(settings)){clearPreviewCache();return false;}
-    if(state.export||state.comparing||state.showRange||state.peak||state.picking!==null||!overlay.hidden)return false;
+    if(state.export||state.comparing||state.guide||state.peak||state.picking!==null||!overlay.hidden)return false;
     const index=frame.outgoing*cache.steps+Math.round(frame.progress*cache.steps);
     const current=cache.frames[index%cache.frames.length];
     if(cache.last!==current){
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,cache.texture);
       gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,cache.w,cache.h,gl.RGBA,gl.UNSIGNED_BYTE,current);
-      gl.uniform1i(uniforms.method,-1);
+      gl.useProgram(sortRenderer.program);
+      gl.uniform1i(sortRenderer.uniforms.method,-1);
       gl.drawArrays(gl.TRIANGLES,0,6);
       cache.last=current;
     }
@@ -970,12 +1197,12 @@
   $('cancelPreview').onclick=cancelPreview;
   cacheDialog.oncancel=event=>{event.preventDefault();cancelPreview();};
   cacheButton.onclick=async()=>{
-    if(buildingPreview||state.export||state.loading||!animatedSort(settings.algorithm))return;
+    if(buildingPreview||state.export||state.loading||!canCache(settings.algorithm))return;
     placePoints(false);
     if(previewCache){clearPreviewCache();render();return;}
-    const oldTime=state.time,wasPlaying=state.playing,peak=state.peak,range=state.showRange;
+    const oldTime=state.time,wasPlaying=state.playing,peak=state.peak,range=state.guide;
     playState(false);stopPicking();compare(false);editFocus(false);
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     clearPeak();
     const job=buildingPreview={cancelled:false};
     const {duration,hold}=settings;
@@ -1021,12 +1248,12 @@
       cacheDialog.close();
       state.time=previewCache?0:oldTime;
       if(!previewCache&&peak){state.peak=peak;$('peak').setAttribute('aria-pressed','true');}
-      if(!previewCache&&range)showRange(true);
+      if(!previewCache&&range)showGuide(range);
       render();playState(!!previewCache||wasPlaying);
     }
   };
   function render() {
-    if(!state.frames.length||gl.isContextLost())return;
+    if(!sortRenderer||!state.frames.length||gl.isContextLost())return;
     const frame=timeline(state.time,settings.duration,settings.hold,state.two);
     if(!drawCachedFrame(frame))drawFrame(frame,settings);
     if(!overlay.hidden&&usesPaint())positionPaint();
@@ -1034,8 +1261,8 @@
     $('currentTime').textContent=state.time.toFixed(2);
     const a=frame.outgoing?'B':'A',b=frame.incoming?'B':'A';
     $('stageLabel').textContent=`${a} → ${b}`;
-    $('phaseLabel').textContent=state.picking!==null?'Pick color · '+(state.picking?'B':'A'):state.comparing?'Original':state.showRange?'Selection':frame.holding?`Hold ${a}`:reconstructing()?
-      'Sorting':inPlace()?'In place':'Travel';
+    $('phaseLabel').textContent=state.picking!==null?'Pick color · '+(state.picking?'B':'A'):state.comparing?'Original':state.guide?'Selection':frame.holding?`Hold ${a}`:reconstructing()?
+      'Sorting':fluidPair()?'Transition':inPlace()?'In place':'Travel';
     updateCurvePlayhead(frame.progress);
     updateEventPlayhead(frame.progress);
   }
@@ -1137,7 +1364,7 @@
     stopPicking();
     const token=++state.imageLoads[index];
     if(file.size>80*1024*1024){$('status').textContent='Choose an image smaller than 80 MB.';return;}
-    state.loading++;cacheButton.disabled=$('project').disabled=$('export').disabled=true;
+    state.loading++;updateOutputButtons();
     try {
       const image=await decodeImage(file);
       if(token!==state.imageLoads[index])return;
@@ -1151,7 +1378,7 @@
       if(index)setMode(true);
       $('status').textContent='';
     }catch(error){$('status').textContent=`Could not open this image. ${/too large|at least 2 pixels|GPU/.test(error.message)?error.message:'Try a PNG, JPEG, or WebP file.'}`;}
-    finally{state.loading--;cacheButton.disabled=$('project').disabled=$('export').disabled=state.loading>0;}
+    finally{state.loading--;updateOutputButtons();}
   }
   ['sourceFile','nextFile'].forEach((id,index)=>$(id).addEventListener('change',event=>{loadImage(event.target.files[0],index);event.target.value='';}));
   ['sourceCard','nextCard'].forEach((id,index)=>{
@@ -1214,7 +1441,7 @@
   const curveInputIds=['curveX1','curveY1','curveX2','curveY2'];
   const curvePoint=(x,y)=>[24+x*232,174-y*156];
   function updateTimingLink(){
-    const mode=rebuildPair()||reconstructing()?'transition':inPlace()?'sort':'travel';
+    const mode=rebuildPair()||reconstructing()||fluidPair()?'transition':inPlace()?'sort':'travel';
     const ease=independent()?'Independent':$('easing').selectedOptions[0]?.textContent;
     $('timingText').textContent=`${settings.duration} s ${mode} · ${settings.hold} s hold · ${ease}`;
     $('timingSummary').textContent=Number(total().toFixed(2))+' s loop';
@@ -1226,7 +1453,7 @@
     $('movementField').hidden=state.two&&!gravity();
     $('movement').options[0].textContent=state.two&&gravity()?'Collapse & rebuild':'In place';
     $('movement').value=state.two&&gravity()?(rebuildPair()?'still':'down'):settings.movement;
-    $('durationLabel').textContent=rebuildPair()||reconstructing()?'Transition time':inPlace()?'Sort time':'Travel time';
+    $('durationLabel').textContent=rebuildPair()||reconstructing()||fluidPair()?'Transition time':inPlace()?'Sort time':'Travel time';
     $('curveLabel').textContent=reconstructing()?(independent()?'Arrival curve':'Transition curve'):'Motion curve';
     $('easing').setAttribute('aria-label',$('curveLabel').textContent+' preset');
     $('duration').setAttribute('aria-label',$('durationLabel').textContent+' in seconds');
@@ -1234,7 +1461,7 @@
     $('distortionTiming').value=settings.distortionTiming;
     $('distortionTiming').options[0].textContent=stationary()?'Use curve':'Follow motion';
     $('preRoll').closest('label').hidden=stationary();
-    $('compare').title=reconstructing()||rebuildPair()?'Hold for the transition without pixel movement':'Hold for motion without sorting or effects';
+    $('compare').title=reconstructing()||rebuildPair()||fluidPair()?'Hold for the transition without pixel movement':'Hold for motion without sorting or effects';
     $('envelopeGraph').setAttribute('aria-label',reconstructing()?'Stretch over the transition':'Distortion over one streak’s duration');
     $('editCurve').hidden=$('easing').closest('label').hidden=inPlace()&&independent();
     $('followField').hidden=stationary()||!usesPaint();
@@ -1255,7 +1482,7 @@
     updatePeakMarkers();
   }
   function changeEnvelope(){
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     updateEnvelope();updateSelectionFields();inspectSort();scheduleThumbnails();render();
   }
   for(const field of ['movement','distortionTiming']){
@@ -1360,7 +1587,8 @@
     const step=event.shiftKey ? .05 : .01,delta=moves[event.key];
     setCurvePoint(index,settings.curve[index*2]+delta[0]*step,settings.curve[index*2+1]+delta[1]*step);
   }));
-  const sortFields=['strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending','erosion','viscosity'];
+  const fluidFields=['turbulence','fluidViscosity','fluidDetail'];
+  const sortFields=[...fluidFields,'strength','length','width','stagger','lower','upper','edgeStop','minSaturation','tolerance','gap','variation','contour','minLength','cohesion','seedCount','growth','strandWidth','stretch','binding','proximity','colorSpread','colorBlending','erosion','viscosity'];
   const colorFields=['colorMode','colorSpread','colorBlending'];
   const renderOnlyFields=[...colorFields,'stagger','staggerSeed'];
   const staggerSeed=$('staggerSeed');
@@ -1383,7 +1611,7 @@
   }
   function restoreSort(from,to){
     if(!from.length)return;
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     to.push(committedSort);committedSort=from.pop();
     const remap=Object.keys(committedSort).some(key=>!renderOnlyFields.includes(key)&&settings[key]!==committedSort[key]);
     Object.assign(settings,committedSort);
@@ -1393,11 +1621,14 @@
   $('undoSort').onclick=()=>restoreSort(sortHistory,sortFuture);
   $('redoSort').onclick=()=>restoreSort(sortFuture,sortHistory);
   $('resetSort').onclick=()=>{
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     Object.assign(settings,presets.cascade,selectionDefaults);
     commitSort();refreshSort(true);
   };
   const sortTitles={
+    turbulence:'Stir the image into stronger curls.',
+    fluidViscosity:'Move larger patches together and slow the flow.',
+    fluidDetail:'Change from broad currents to fine filaments.',
     erosion:'How far the collapse spreads from edges into flat areas.',
     viscosity:'Higher values bend the streams and pull neighboring colors together.',
     cohesion:'Keep longer groups of similar colors together as they fall. At 0% every pixel moves separately.',
@@ -1458,8 +1689,9 @@
     $('rangeHint').textContent=restricted&&selection?selection+' eligible':'';
     $('rangeHint').classList.toggle('active',restricted);
     $('rangeHint').title='Share of visible pixels eligible before the region mask, in image order';
-    const region={all:'Entire image',inside:'Inside focus',outside:'Outside focus',paint:'Painted',invert:'Unpainted',edges:'Edges',lights:'Highlights',darks:'Shadows'}[settings.scope];
-    const summary=filtered?(settings.scope==='all'?'Filtered':region+' + filters'):region;
+    const region={all:'Entire image',inside:'Inside focus',outside:'Outside focus',paint:'Painted',invert:'Unpainted',edges:'Edges',lights:'Highlights',darks:'Shadows',saturated:'Saturated colors'}[settings.scope];
+    const summary=filtered?(settings.scope==='all'?'Filtered':region+' + filters'):
+      settings.balanceColors&&settings.scope==='all'?'Balanced colors':region;
     $('selectionSummary').textContent=summary;
     $('selectionSummary').title=summary;
     $('selectionTab').title=summary+(restricted&&selection?' · '+selection+' eligible before masking':'');
@@ -1481,6 +1713,11 @@
       const canvas=button.firstElementChild;
       canvas.width=w;canvas.height=h;
       const ctx=canvas.getContext('2d'), result=ctx.createImageData(w,h);
+      if(algorithm==='advection'){
+        result.data.set(FlowEngine.fluidThumbnail(a,w,h,map,paths,options.strength));
+        ctx.putImageData(result,0,0);
+        continue;
+      }
       for(let i=0;i<w*h;i++){
         const j=4*i;
         const x=algorithm==='classic'?i%w:((map[j]&63)<<8)+map[j+1];
@@ -1522,8 +1759,9 @@
     $('flowDirection').value=settings.flowDirection;
     $('colorMode').value=settings.colorMode;
     $('migrationOptions').hidden=settings.colorMode!=='migration';
+    $('advectionOptions').hidden=method!=='advection';
     $('gravityOptions').hidden=!gravity();
-    $('previewTools').hidden=!animatedSort(method);
+    $('previewTools').hidden=!canCache(method);
     const behavior=settings.gravityBehavior,attract=gravity()&&behavior==='attract';
     for(const button of document.querySelectorAll('[data-behavior]')){
       const active=button.dataset.behavior===behavior;
@@ -1543,12 +1781,13 @@
     $('edgeStop').closest('label').hidden=!classic&&method!=='gravity';
     $('edgeSource').closest('label').hidden=!classic||!settings.edgeStop||!state.two;
     $('strength').closest('.slider-field').title=classic?sortTitles.strength:
+      method==='advection'?'How far the currents carry each color. Double-click to reset.':
       method==='gravity'?'Pull heavier colors farther through lighter ones. Double-click to reset.':
       'Maximum effect during the animation. Double-click to reset.';
   }
   function chooseMethod(method){
     if(settings.algorithm===method)return;
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     placePoints(false);
     settings.algorithm=method;
     if(method==='reconstruct'&&!state.two)setMode(true,true);
@@ -1561,13 +1800,24 @@
       $('methodPicker').focus({preventScroll:true});
     };
   });
+  function setFluidSeed(seed){
+    if(state.guide)showGuide(false);
+    settings.fluidSeed=seed;
+    commitSort();refreshSort(true);
+  }
+  $('fluidSeed').onchange=()=>{
+    const seed=$('fluidSeed').valueAsNumber;
+    if(Number.isInteger(seed)&&seed>=1&&seed<=999999)setFluidSeed(seed);
+    else $('fluidSeed').value=settings.fluidSeed;
+  };
+  $('shuffleFlow').onclick=()=>setFluidSeed(1+(settings.fluidSeed+Math.floor(Math.random()*999998))%999999);
   $('reseed').onclick=()=>{
     settings.crystalSeed=settings.crystalSeed%999999+1;
     commitSort();refreshSort(true);
   };
   function updateSelectionFields(){
     updateMethodUI();
-    for(const id of ['weight','gravityDirection','cohesion','erosion','viscosity','attraction','placePull','resetPull','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
+    for(const id of [...fluidFields,'fluidSeed','shuffleFlow','weight','gravityDirection','cohesion','erosion','viscosity','attraction','placePull','resetPull','seedCount','growth','reseed'])$(id).disabled=!settings.strength;
     $('stagger').disabled=(settings.progressive||inPlace())&&!settings.strength;
     const noStagger=$('stagger').disabled||!settings.stagger;
     staggerSeed.disabled=$('shuffleStagger').disabled=noStagger;
@@ -1588,7 +1838,7 @@
     $('pickB').hidden=!state.two;
     $('tolerance').closest('label').hidden=!settings.useColor;
     $('edgeSource').value=settings.edgeSource;
-    for(const id of ['useColor','descending','mirror'])$(id).checked=settings[id];
+    for(const id of ['useColor','descending','mirror','balanceColors'])$(id).checked=settings[id];
     $('sortKey').value=settings.key;
     $('alphaMode').value=settings.alphaMode;
     const legacy=settings.gap||settings.variation;
@@ -1596,6 +1846,7 @@
   }
   function refreshSort(remap,restoring=false,field){
     $('minLength').max=Math.max(1,Math.round(settings.length*100)-1);
+    if($('fluidSeed').valueAsNumber!==settings.fluidSeed)$('fluidSeed').value=settings.fluidSeed;
     if(staggerSeed.valueAsNumber!==settings.staggerSeed)staggerSeed.value=settings.staggerSeed;
     for(const id of sortFields){
       const value=wholeField(id)?settings[id]:Math.round(settings[id]*100);
@@ -1612,7 +1863,7 @@
     updateSortNotice();
     if(!state.frames.length||restoring)return;
     if($('methodThumb').dataset.alpha!==settings.alphaMode)methodThumbnails();
-    if(!state.showRange)inspectSort();
+    if(!state.guide)inspectSort();
     if(remap&&!renderOnlyFields.includes(field))scheduleMaps(['stretch','strandWidth','flowDirection'].includes(field));
     else scheduleThumbnails();
     render();
@@ -1624,7 +1875,7 @@
       if(id==='length')settings.minLength=Math.min(settings.minLength,(Number($(id).value)-1)/100);
       if(id==='lower'&&settings.lower>=settings.upper)settings.upper=Math.min(1,settings.lower+.01);
       if(id==='upper'&&settings.upper<=settings.lower)settings.lower=Math.max(0,settings.upper-.01);
-      if(state.showRange&&(colorFields.includes(id)||['stagger','contour','cohesion','erosion','viscosity','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showRange(false);
+      if(state.guide&&(fluidFields.includes(id)||colorFields.includes(id)||['stagger','contour','cohesion','erosion','viscosity','growth','seedCount','strandWidth','binding','stretch','proximity'].includes(id)||(id==='strength'&&(!settings.progressive||settings.algorithm!=='classic'))))showGuide(false);
       if(id==='strength'&&gravity())state.maps.forEach(m=>m.amount=null);
       refreshSort(id!=='growth'&&(id!=='strength'||(settings.algorithm==='classic'&&settings.progressive)),false,id);
     });
@@ -1635,11 +1886,11 @@
       commitSort();refreshSort(true,false,id);
     };
   }
-  for(const id of ['alphaMode','useColor','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection','colorMode']){
+  for(const id of ['alphaMode','useColor','balanceColors','descending','mirror','sortKey','edgeSource','targetColor','weight','gravityDirection','flowDirection','colorMode']){
     $(id).onchange=()=>{
       settings[id==='sortKey'?'key':id]=$(id).type==='checkbox'?$(id).checked:$(id).value;
       if(id==='targetColor')settings.useColor=true;
-      if(state.showRange&&['alphaMode','sortKey','descending','mirror','weight','gravityDirection','flowDirection','colorMode'].includes(id))showRange(false);
+      if(state.guide&&['alphaMode','sortKey','descending','mirror','weight','gravityDirection','flowDirection','colorMode'].includes(id))showGuide(false);
       commitSort();refreshSort(true,false,id);
     };
   }
@@ -1653,7 +1904,7 @@
   };
   function setStaggerSeed(value){
     if(settings.staggerSeed===value)return;
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     settings.staggerSeed=value;
     refreshSort(false);
   }
@@ -1710,7 +1961,7 @@
   },true);
   document.querySelectorAll('[data-preset]').forEach(button=>button.onclick=()=>{
     Object.assign(settings,presets[button.dataset.preset],{progressive:false,contour:0,minLength:0});
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     commitSort();refreshSort(true);
   });
   const lookEntries=Object.entries(LOOKS);
@@ -1760,6 +2011,7 @@
   function scheduleThumbnails(){
     clearTimeout(thumbTimer);
     if($('experimental').hidden||$('fxMix').hidden)return;
+    if(!fxRenderer){prepareEffects();return;}
     thumbTimer=setTimeout(()=>{
       if(state.export||buildingPreview||!state.frames.length||gl.isContextLost())return;
       const scale=Math.min(1,360/Math.max(canvas.width,canvas.height));
@@ -1794,7 +2046,7 @@
     for(const button of $('lookGrid').children)button.setAttribute('aria-pressed',String(button.dataset.look===id));
   }
   function previewMix(){
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     inspectSort();updateGlitchControls();render();
   }
   function applyPreset(id){
@@ -1822,6 +2074,13 @@
     });
     setPresetLabel('custom');scheduleThumbnails();previewMix();
   };
+  function updateOutputButtons(){
+    // Never bake a preview or save a frame with pending effects omitted.
+    const waiting=state.fxPending;
+    $('saveFrame').disabled=waiting;
+    $('project').disabled=state.loading>0;
+    cacheButton.disabled=$('export').disabled=waiting||state.loading>0;
+  }
   // Only display attributes used by the current look or a scheduled effect.
   function updateAvailability(){
     const scheduled=new Set();
@@ -1834,7 +2093,13 @@
     const running=any&&settings.glitchAmount>0&&settings.glitchDensity>0;
     const continuous=!settings.eventsOnly&&GLITCH_FIELDS.some(key=>settings[key]>0);
     const muted=settings.eventsOnly&&settings.events.length===0;
-    const message=muted?'Add an event or turn off Events only.':
+    if(running&&!fxRenderer)prepareEffects();
+    state.fxPending=running&&!fxRenderer;
+    $('fxBusy').hidden=!state.fxPending;
+    $('fxBusy').textContent=fxError?'FX unavailable':'Preparing FX…';
+    updateOutputButtons();
+    const message=!fxRenderer?fxError||'Preparing effects. You can keep editing.':
+      muted?'Add an event or turn off Events only.':
       any&&!settings.glitchAmount?'Raise Glitch amount to enable effects.':
       any&&!settings.glitchDensity?'Raise Glitch density to enable effects.':
       running&&!continuous?'Only scheduled events are active.':'';
@@ -2027,7 +2292,7 @@
   function placePoints(on){
     if(on){
       stopPicking();editFocus(false);
-      if(state.showRange)showRange(false);
+      if(state.guide)showGuide(false);
       inspectSort();playState(false);render();
     }
     gravityOverlay.hidden=!on;
@@ -2086,7 +2351,7 @@
     button.onclick=()=>{
       const next=button.dataset.behavior;
       if(settings.gravityBehavior===next)return;
-      if(state.showRange)showRange(false);
+      if(state.guide)showGuide(false);
       settings.gravityBehavior=next;
       commitSort();refreshSort(true);
       if(next==='attract'&&settings.strength)placePoints(true);
@@ -2123,7 +2388,7 @@
   }
   function editFocus(on){
     if(on)placePoints(false);
-    if(on&&state.showRange)showRange(false);
+    if(on&&state.guide)showGuide(false);
     stroke=null;brushCursor.hidden=true;
     overlay.hidden=!on;$('setFocus').setAttribute('aria-pressed',String(on));
     positionFocus();updateAvailability();updateCanvasTools();
@@ -2132,8 +2397,9 @@
     const pulling=!gravityOverlay.hidden,editing=!overlay.hidden;
     const painting=editing&&usesPaint(),picking=state.picking!==null;
     const label=picking?'Pick color · '+(state.picking?'B':'A'):pulling?'Attraction points':
-      painting?'Edit mask':editing?'Focus':state.showRange?'Eligible pixels':'';
+      painting?'Edit mask':editing?'Focus':state.guide==='changes'?'Visible changes':state.guide?'Eligible pixels':'';
     $('canvasTools').hidden=!label;
+    $('canvasTools').classList.toggle('changes',state.guide==='changes');
     $('toolName').textContent=label;
     $('toolBrush').hidden=$('toolEraser').hidden=!painting;
     $('toolBrush').setAttribute('aria-pressed',String(!erase));
@@ -2157,7 +2423,9 @@
   $('centerFocus').onclick=()=>{rememberMix();settings.focusX=.5;settings.focusY=.5;positionFocus();render();};
   $('scope').onchange=()=>{
     rememberMix();settings.scope=$('scope').value;
-    editFocus(usesPaint()||['inside','outside'].includes(settings.scope));previewMix();
+    editFocus(usesPaint()||['inside','outside'].includes(settings.scope));
+    if(state.guide){updateGlitchControls();render();}
+    else previewMix();
   };
   function moveFocus(event){
     const box=focusBox();
@@ -2337,14 +2605,14 @@
   eventTrack.onpointerup=finishEventDrag;eventTrack.onpointercancel=finishEventDrag;
   eventTrack.addEventListener('lostpointercapture',()=>{eventDrag=null;});
   document.addEventListener('keydown',event=>{
-    if(event.defaultPrevented||state.export||buildingPreview||$('exportDialog').open||projectDialog.open)return;
+    if(event.defaultPrevented||state.export||buildingPreview||$('encoderSetup').open||$('exportDialog').open||projectDialog.open)return;
     if(state.picking!==null&&event.key!=='Escape'&&event.key!=='Tab')stopPicking();
     if(event.key==='Escape'){
       if(!$('algorithms').hidden){methodGallery(false);$('methodPicker').focus();}
       else if(state.picking!==null)stopPicking();
       else if(!gravityOverlay.hidden)placePoints(false);
       else if(!overlay.hidden)editFocus(false);
-      else if(state.showRange)showRange(false);
+      else if(state.guide)showGuide(false);
       else if(state.peak)$('peak').click();
       return;
     }
@@ -2371,7 +2639,7 @@
     methodGallery(false);
     placePoints(false);
     cancelPreviewMaps();stopPicking();clearPeak();playState(false);compare(false);
-    if(state.showRange)showRange(false);
+    if(state.guide)showGuide(false);
     editFocus(false);
     const edit=structuredClone(current);
     // Only copy recognized fields into the live settings.
@@ -2475,12 +2743,85 @@
   };
   $('saveFrame').onclick=()=>{
     stopPicking();flushMaps();
-    const range=state.showRange;state.showRange=false;compare(false);
+    const range=state.guide;state.guide=false;compare(false);
     drawFrame(timeline(state.time,settings.duration,settings.hold,state.two),settings);
     canvas.toBlob(blob=>{if(blob)download(blob,'downstream-frame.png');});
-    state.showRange=range;if(range||previewCache)render();
+    state.guide=range;if(range||previewCache)render();
   };
   let resumeAfterDialog=false,encoderInfo=null,encoderCheck=0;
+  const setup=$('encoderSetup');
+  let setupInfo,setupBusy=false,resumeAfterSetup=false;
+  const skipKey='downstream.skipEncoderSetup';
+  function showSetup(info){
+    if(setup.open)return;
+    setupInfo=info;
+    resumeAfterSetup=state.playing;
+    playState(false);
+    $('setupPackage').textContent='FFmpeg '+info.version+' · Windows x64 · 109 MiB · SHA-256 check';
+    $('setupLink').href=info.source;
+    $('setupFolder').textContent=info.directory;
+    $('setupPath').textContent='tools/'+info.directory+'/bin/ffmpeg.exe';
+    $('setupStatus').textContent=info.missing?'':info.error;
+    $('manualSetup').open=!info.missing;
+    setup.showModal();
+  }
+  function dismissSetup(){
+    if(setupBusy)return;
+    if(!setupInfo.available){
+      try{localStorage.setItem(skipKey,setupInfo.version);}catch{}
+    }
+    setup.close();
+    if(!$('exportDialog').open)playState(resumeAfterSetup);
+  }
+  setup.oncancel=event=>{event.preventDefault();dismissSetup();};
+  $('skipEncoder').onclick=dismissSetup;
+  $('setupExport').onclick=()=>showSetup(encoderInfo);
+  async function configureEncoder(install){
+    if(setupBusy)return;
+    setupBusy=true;
+    $('setupProgress').hidden=false;
+    $('skipEncoder').disabled=$('installEncoder').disabled=$('checkEncoder').disabled=true;
+    $('setupStatus').textContent=install?'Downloading and verifying FFmpeg…':'Verifying your local copy…';
+    try{
+      const response=await fetch(install?'/api/encoder/install':'/api/encoder/check',{
+        method:'POST',headers:{'X-Export-Token':setupInfo.token}
+      });
+      const info=await response.json();
+      if(!response.ok)throw new Error(info.error);
+      if(!info.available)throw new Error(info.missing?'FFmpeg was not found. Check the folder path above.':info.error);
+      setupInfo=info;
+      try{localStorage.removeItem(skipKey);}catch{}
+      if($('exportDialog').open){
+        encoderInfo=info;
+        $('setupExport').hidden=true;
+        updateExportOptions();
+      }
+    }catch(error){
+      $('setupStatus').textContent=error instanceof TypeError?'Cannot reach Downstream. Check the launcher and firewall.':error.message;
+      $('manualSetup').open=true;
+      $('setupStatus').scrollIntoView({block:'nearest'});
+    }finally{
+      setupBusy=false;
+      $('setupProgress').hidden=true;
+      $('skipEncoder').disabled=$('installEncoder').disabled=$('checkEncoder').disabled=false;
+      if(setupInfo.available){
+        dismissSetup();
+        if(!$('exportDialog').open)$('status').textContent='FFmpeg verified. Animation exports are ready.';
+      }
+    }
+  }
+  $('installEncoder').onclick=()=>configureEncoder(true);
+  $('checkEncoder').onclick=()=>configureEncoder(false);
+  async function firstRunSetup(){
+    try{
+      const response=await fetch('/api/encoder');
+      if(!response.ok)return;
+      const info=await response.json();
+      if(info.available||encoderCheck||document.querySelector('dialog[open]'))return;
+      try{if(info.missing&&localStorage.getItem(skipKey)===info.version)return;}catch{}
+      showSetup(info);
+    }catch{ /* Export also checks the local server and offers setup. */ }
+  }
   const pauseTask=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   // Keep GIF's smaller defaults and the user's video choices independent.
   const exportPrefs={
@@ -2535,12 +2876,14 @@
     placePoints(false);stopPicking();compare(false);editFocus(false);
     resumeAfterDialog=state.playing;playState(false);encoderInfo=null;
     const check=++encoderCheck;
+    $('setupExport').hidden=true;$('exportStatus').title='';
     $('exportProgress').hidden=true;$('exportStatus').textContent='Checking encoder…';
     updateExportOptions();$('exportDialog').showModal();
     try {
       const response=await fetch('/api/encoder');if(!response.ok)throw new Error('Encoder check failed.');
       const info=await response.json();if(check!==encoderCheck)return;encoderInfo=info;
-      updateExportOptions();if(!info.available)$('exportStatus').textContent=info.error;
+      updateExportOptions();$('setupExport').hidden=info.available;
+      if(!info.available)$('exportStatus').textContent=info.error;
     }catch(error){if(check===encoderCheck)$('exportStatus').textContent='Cannot reach the local encoder. Keep Start Downstream Dev.cmd running; if it is running, check the firewall.';}
   };
   function closeExport(){if(state.export){cancelRecording();return;}encoderCheck++;$('exportDialog').close();playState(resumeAfterDialog);}
@@ -2630,7 +2973,7 @@
         const {map,paths,worker,amount}=await buildExportMap(job,data,config,options,guide);
         if(job.cancelled)throw new DOMException('Export cancelled','AbortError');
         const sort=texture(map,config.width,config.height);job.textures.push(sort);
-        const path=paths?texture(paths,config.width,config.height):null;
+        const path=pathTexture(paths,config.width,config.height,options.algorithm);
         if(path)job.textures.push(path);
         maps.push({sort,path,algorithm:options.algorithm,worker,amount,buffer:worker?map.buffer:null});
       }
@@ -2675,6 +3018,7 @@
       if(job.id)await exportRequest(job,`/${job.id}`,{method:'DELETE'},false).catch(()=>{});
       job.workers.forEach(worker=>worker.terminate());
       job.textures.forEach(tex=>gl.deleteTexture(tex));
+      releaseFlow();
       state.frames=job.previous.frames;state.maps=job.previous.maps;state.time=job.oldTime;state.renderScale=1;
       canvas.width=job.previous.width;canvas.height=job.previous.height;gl.viewport(0,0,canvas.width,canvas.height);
       state.export=null;sizePixelView();document.body.classList.remove('exporting');$('exportOptions').disabled=false;
@@ -2687,5 +3031,8 @@
   $('brushSize').addEventListener('input',()=>fillRange($('brushSize')));
   fillRange($('brushSize'));
   updateImageInfo();updateEnvelope();refreshSort(false);updateGlitchControls();refreshCurve();rebuildImages();
-  updateSummary();playState(true);requestAnimationFrame(loop);
+  try{sortRenderer=renderer(sortProgram);}
+  catch(error){$('status').textContent=`Could not start the renderer: ${error.message}`;return;}
+  updateSummary();render();playState(true);requestAnimationFrame(loop);
+  firstRunSetup();
 })();

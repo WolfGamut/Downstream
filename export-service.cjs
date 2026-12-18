@@ -7,6 +7,7 @@ const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { cpus } = require('node:os');
 const { EXPORT_FPS } = require('./engine.js');
+const { createEncoderSetup } = require('./encoder-setup.cjs');
 const mediaTypes = {mp4:'video/mp4', webm:'video/webm', gif:'image/gif'};
 
 function fail(message, status = 400) { return Object.assign(new Error(message), { status }); }
@@ -105,20 +106,9 @@ function json(res, status, data) {
 function createExportService(root) {
   const token = crypto.randomBytes(32).toString('hex'), jobs = new Map();
   const outputDirectory = path.join(root,'.exports');
-  let executable, availability, creating = false;
-  const ready = (async()=>{
-    try {
-      const manifest = JSON.parse(await fsp.readFile(path.join(root,'tools','ffmpeg-provenance.json'),'utf8'));
-      if (!/^ffmpeg-[\w.-]+$/.test(manifest.directory)) throw new Error('Invalid FFmpeg directory.');
-      executable = path.join(root,'tools',manifest.directory,'bin','ffmpeg.exe');
-      const digest = crypto.createHash('sha256').update(await fsp.readFile(executable)).digest('hex');
-      if (digest !== manifest.ffmpegSha256) throw new Error('FFmpeg executable hash differs from the verified local copy.');
-      await fsp.mkdir(outputDirectory,{recursive:true});
-      availability = { available:true, version:manifest.version, verified:true };
-    } catch(error) {
-      availability = { available:false, error:`Local encoder is unavailable: ${error.message}` };
-    }
-  })();
+  const encoder = createEncoderSetup(root);
+  const { executable } = encoder;
+  let creating = false;
   function status(job) { return { id:job.id, state:job.state, received:job.received, encoded:job.encoded, frames:job.config.frames, error:job.error || null }; }
   async function remove(job) {
     if (!jobs.has(job.id)) return;
@@ -131,17 +121,30 @@ function createExportService(root) {
   const reaper = setInterval(()=>{for(const job of jobs.values())if(Date.now()-job.touched>15*60*1000)remove(job).catch(()=>{});},60000);
   reaper.unref();
   async function handle(req,res,url) {
-    await ready;
-    if (url.pathname === '/api/encoder' && req.method === 'GET') { json(res,200,{...availability,token}); return; }
+    if (url.pathname === '/api/encoder' && req.method === 'GET') {
+      json(res,200,{...encoder.details,...await encoder.refresh(),token});return;
+    }
     if (req.headers['x-export-token'] !== token) throw fail('Export session is not authorized. Reload this page.',403);
+    if (req.method === 'POST' && ['/api/encoder/install','/api/encoder/check'].includes(url.pathname)) {
+      try {
+        const availability = await encoder.refresh(url.pathname === '/api/encoder/install');
+        json(res,200,{...encoder.details,...availability,token});return;
+      } catch(error) {
+        const message = error.name === 'TimeoutError' || error.name === 'AbortError' || error.message === 'fetch failed'
+          ? 'Download failed. Check your firewall and internet connection, then try again.'
+          : error.code ? 'Could not install FFmpeg. Check disk space and folder permissions, or use manual setup.' : error.message;
+        throw fail(message,503);
+      }
+    }
     if (url.pathname === '/api/exports' && req.method === 'POST') {
-      if (!availability.available) throw fail(availability.error,503);
       if (creating || [...jobs.values()].some(job=>['receiving','encoding'].includes(job.state))) throw fail('An export is already running. Cancel it or wait for it to finish.',409);
       creating=true;
       try {
       let value; try {value=JSON.parse((await readBody(req,4096)).toString());} catch(error) {throw error.status?error:fail('Invalid export settings.');}
       const config = validateExport(value), id = crypto.randomBytes(16).toString('hex');
       const file = path.join(outputDirectory,`${id}.${config.format}`);
+      const availability = await encoder.refresh();
+      if (!availability.available) throw fail(availability.error,503);
       const child = spawn(executable,encoderArgs(config,file),{windowsHide:true,shell:false,stdio:['pipe','ignore','pipe','pipe']});
       const job = {id,file,config,process:child,state:'receiving',received:0,encoded:0,touched:Date.now(),busy:false,error:null,stderr:''};
       jobs.set(id,job);
@@ -199,6 +202,6 @@ function createExportService(root) {
     }
     throw fail('Unsupported export request.',405);
   }
-  return {handle,ready,async close(){clearInterval(reaper);await Promise.all([...jobs.values()].map(remove));}};
+  return {handle,async close(){clearInterval(reaper);await Promise.all([encoder.close(), ...[...jobs.values()].map(remove)]);}};
 }
 module.exports = {createExportService,validateExport,encoderArgs,clearGifFrames,json};

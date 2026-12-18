@@ -60,6 +60,12 @@ test('local encoder produces MP4, WebM and looping GIF, preserves frame count, r
   const origin=`http://127.0.0.1:${server.address().port}`;
   const capability=await (await fetch(`${origin}/api/encoder`)).json();
   assert.ok(capability.available,capability.error);
+  for (const action of ['install','check']) {
+    const url = origin+'/api/encoder/'+action;
+    assert.equal((await fetch(url,{method:'POST'})).status,403);
+    const verified = await fetch(url,{method:'POST',headers:{'X-Export-Token':capability.token}});
+    assert.equal((await verified.json()).verified,true);
+  }
   const headers={'X-Export-Token':capability.token,'Content-Type':'application/json'};
   const call=(suffix,options={})=>fetch(`${origin}/api/exports${suffix}`,{...options,headers:{...headers,...options.headers}});
   assert.equal((await fetch(`${origin}/api/encoder`,{headers:{Origin:'https://unrelated.example'}})).status,403);

@@ -1,8 +1,41 @@
-# Downstream Dev 0.8.1
+# Downstream Beta 0.9.1
 
-Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). The previous version runs separately on port 8768. Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
+Turn one or two images into a looping pixel sort animation. Choose how the pixels move, paint a mask to isolate part of the image, then save an MP4, WebM, GIF or still frame. Editing and rendering happen on your PC.
+
+**[Download Downstream for Windows x64](https://github.com/WolfGamut/Downstream/releases/download/v0.9.1-beta/Downstream-Beta-0.9.1-Windows-x64.zip)** · [Release notes and SHA-256](https://github.com/WolfGamut/Downstream/releases/tag/v0.9.1-beta)
+
+1. Extract the whole ZIP to a writable folder and double-click **Downstream.exe**. Node.js is included.
+2. Use the built-in samples or choose your own images. For animation exports, approve the optional FFmpeg download or follow the manual instructions in the included Guide.md.
+3. Save your project before closing the tab. Double-click the orange tray icon to reopen Downstream. Right-click it and choose **Quit Downstream** to stop the local server.
+
+The portable app needs a WebGL 2 browser. Its launcher is unsigned, so Windows may display a warning. The instructions below use paths relative to the source checkout. In the portable ZIP, the tools folder is inside `app`.
+
+## Run from source
+
+Open **Start Downstream Dev.cmd** on Windows. The address is [127.0.0.1 on port 8769](http://127.0.0.1:8769/). Keep the server window open while editing or exporting. If a connection is blocked, check the firewall.
 
 The app runs locally with Node.js and a browser supporting WebGL 2. No package installation is needed. Use **Project → Save project** before reloading or closing the page. The browser keeps unsaved edits in memory. See [project.md](project.md) for the roadmap.
+
+## Windows tray build
+
+The portable ZIP bundles Node.js and its full license. Extract the whole ZIP to a writable folder, then launch **Downstream.exe**. The portable editor runs on this PC at [127.0.0.1 on port 8770](http://127.0.0.1:8770/), separately from Dev. Closing a browser tab leaves the tray server running. Save your project before closing a tab. Double-click the orange tray icon or run the EXE again to open the editor. Right-click the tray icon and choose **Quit Downstream** to stop the local server and cancel active exports or setup. Browser tabs stay open.
+
+To build the ZIP from source, extract the [official Windows x64 Node.js LTS ZIP](https://nodejs.org/en/download) and verify its SHA-256 against the supplied SHASUMS256.txt before running the build. In PowerShell, run `./windows/Build.ps1 -NodeFolder 'C:\path\to\node-v26.15.1-win-x64'`. The builder uses the Windows .NET Framework C# compiler, includes only the runtime and its notices from that folder and writes a fresh folder, ZIP and SHA-256 file under `artifacts`. No FFmpeg binaries, test images, project backups or development history are packaged. The portable version keeps its tools in `app\tools` and includes a guide with the adjusted paths.
+
+## First run and privacy
+
+**The one-time FFmpeg download is the only internet access Downstream needs.** The editor talks to a local server at `127.0.0.1` on this PC. Your images, projects and exports stay here. There are no analytics, online version checks or background downloads.
+
+If FFmpeg is missing, choose **Download & install** to let Downstream fetch Gyan’s Windows x64 Essentials 9.0.2 ZIP (109 MiB) from GitHub. The request goes from Node.js to `github.com` and `release-assets.githubusercontent.com` via HTTPS. GitHub sees the normal download request, including your IP address. Downstream verifies the ZIP with SHA-256 before extraction using Windows tar, verifies the executables, and installs them in this copy of the app. No administrator access or PATH changes are needed. Once installed, all exports work offline.
+
+Choose **Skip for now** to edit, preview and save PNG frames offline. This browser remembers your choice. You can return through **Export → Set up FFmpeg** for MP4, WebM and GIF.
+
+### Manual or offline setup
+
+1. [Download FFmpeg 9.0.2 Essentials for Windows x64 (ZIP)](https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip). You can use another computer and copy the ZIP by USB. [FFmpeg lists Gyan](https://ffmpeg.org/download.html) as a Windows build provider. Other versions will fail verification.
+2. To check the ZIP, run `Get-FileHash .\ffmpeg-9.0.2-essentials_build.zip -Algorithm SHA256` in PowerShell in the download folder. The expected hash is `60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba`. Stop if it differs.
+3. Use **Extract All**. Copy the extracted `ffmpeg-9.0.2-essentials_build` folder containing `bin` into the app’s `tools` folder. The final path relative to the launcher should be `tools\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe`. Avoid nesting two identically named folders.
+4. In setup, expand **Install manually or offline** and click **Verify local installation**, or restart the launcher. This check needs no internet access. If an existing copy fails verification, move that folder aside before trying again. Setup does not overwrite it.
 
 ## Find your controls
 
@@ -10,12 +43,24 @@ Use the image thumbnails at the top to replace A or B. Choose **One image** or *
 
 The four tabs stay in view while you edit. Their second lines show the current method, selection, loop length and effects. An orange dot marks a setting that differs from its starting value. Switching tabs leaves the edit intact and finishes temporary preview tools. When a tab has focus, use Left, Right, Home or End to switch tabs.
 
-- **Sort** opens the current method. Click its name or thumbnail to see all four methods. Choose one to return to the sliders. Escape closes the gallery. Classic’s middle preset is now called **Default**.
+- **Sort** opens the current method. Click its name or thumbnail to see all five methods. Choose one to return to the sliders. Escape closes the gallery. Classic’s middle preset is now called **Default**.
 - **Selection → Pixels** sets brightness, saturation, target color and edge restrictions. **Region & mask** controls where the result appears. A teal dot shows which group is active. When no pixels qualify, click **Inspect pixels** below the preview.
-- **Timing** sets travel, holds, movement and curves. Click the summary above the timeline to jump here. **Render preview** appears beside it for Gravity and Reconstruction.
+- **Timing** sets travel, holds, movement and curves. Click the summary above the timeline to jump here. **Render preview** appears beside it for Gravity, Reconstruction and Advection.
 - **FX → Mix** controls the experimental looks. **FX → Events** schedules them. Click an event on the timeline to open its controls, including when the sidebar is hidden.
 
+Downstream prepares the FX shader the first time you open Mix or load an edit with active effects. After a shader change, this can take several seconds. While **Preparing FX…** is visible, you can keep editing the sort. Save frame, Render preview and Export become available when the effects are ready or you turn them off. You can still save the project.
+
 When picking a color, editing a mask or placing points, use the tools above the preview. Press Escape or click **Done** or **Cancel** to finish. On narrow windows, the same tabs appear below playback.
+
+## Color selection
+
+**Selection → Pixels** decides which pixels can move. **Sort by** in Classic sets their order. **Heaviest** in Gravity sets which pixels fall fastest. On a flat illustration, whole bands can already be in order or share the same saturation.
+
+- **Show eligible pixels** marks allowed areas in teal. **Show changes** marks visible differences from the clean frame in orange, including FX. Scrub to Peak or play to see them. Both guides stay out of saved frames and exports.
+- **Balance colors** uses HSL lightness and saturation across the five methods. In Classic brightness or saturation sorting and in Gravity, it also varies the priority of vivid hues by strip. This gives already ordered colors a chance to trade places. It leaves the source RGB values intact. The option starts off, including in older projects.
+- **Min saturation** excludes muted pixels before sorting. **Region & mask → Saturated colors** limits the finished effect to colorful areas of the original image. Choose **Entire image** when color should spread beyond its original shape.
+
+For the transparent wolf, try **Classic → Transparency → Stop at edges**, **Sort by → Saturation**, **Balance colors** and **Min saturation → 50%**. Use **Sort through** to let the streaks travel outside the silhouette.
 
 ## Projects
 
@@ -28,11 +73,28 @@ When picking a color, editing a mask or placing points, use the tools above the 
 
 Open [Three methods.downstream](<examples/Three methods.downstream>) in **Project → Open project**. Use the Project menu to restore each variation and press Play. Gravity and Crystallization run in place for three seconds each. Reconstruction runs a six-second two-image loop.
 
-The four thumbnails use the same center crop and default method settings. Change images to refresh them. Selection and timing apply to all methods. Classic has its own streak, width, stagger, contour and ordering controls.
+The five thumbnails use the same center crop and default method settings. Change images to refresh them. Selection and timing apply to all methods. Classic has its own streak, width, stagger, contour and ordering controls.
 
 - **Gravity** lets highlights, shadows or saturated colors fall through the rest of the photo. Choose **Heaviest** to change which colors move most. Use **Distortion** to adjust their reach and **Cohesion** to keep neighboring colors together. **Protect edges** creates barriers at changes in color.
 - **Crystallization** places growth points near details and sorts the colors within each cell into facets and rings. Raise **Seeds** for smaller crystals. **New seeds** changes their distribution. **Growth delay** controls how long the outer edges wait before forming. Scrub halfway to Peak to see the difference. At 100% distortion the completed pattern at Peak stays the same.
 - **Reconstruction** pairs pixels across two images by color, brightness, nearby detail and position. Each pair moves toward its destination while its colors change. New edits use Migration to introduce the destination colors along the strands. Selecting one image returns to Classic.
+- **Advection** carries colors along currents shaped by brightness, color and opacity. A single image flows back into place. Two images share the currents and exchange color along the folds.
+
+### Try Advection
+
+Choose **Sort → current method → Advection**. Press **Peak** to tune the shape, then play the loop to see the currents turn as the image reforms. Open [Advection.downstream](examples/Advection.downstream) to compare **One image**, **Broad currents**, **Fine curls** and **Two images** in the Project menu.
+
+| Control | What changes |
+| --- | --- |
+| Distortion | How far colors travel. At zero, a pair blends in place. |
+| Turbulence | How strongly the currents stir the image. |
+| Viscosity | Higher values slow the flow and keep larger patches together. |
+| Detail | Higher values make smaller curls and thinner filaments. |
+| Seed | Shuffle the currents or enter a previous number to reproduce them. |
+
+**Sort through** lets the silhouette move into clear space. **Stop at edges** keeps the original opacity at each position while moving color inside it. For one image, **Timing → Movement → Down** adds conveyor travel. For two images, the transition happens in place. With independent timing, the currents keep turning during **Linger**.
+
+Advection samples the original image for each frame. Some samples can repeat or disappear as the flow stretches them. At extreme settings thin details can flicker. Raise Viscosity or reduce Detail for a smoother result. Use **Render preview** if live playback skips frames.
 
 ### Try Gravity
 
@@ -101,7 +163,7 @@ Classic starts at 1 px width, 85% distortion, 30% streak length and 25% stagger 
 | Column stagger | Offsets when each column starts sorting or moving. Follow contours smooths neighboring delays to keep the curves visible. |
 | Stagger seed | Click **Shuffle** for new column delays or enter a number from 0 to 999999 to repeat a pattern. Zero restores the original timing. Projects and variations remember the seed. |
 | Follow contours | Steers each downward sorting path along the photo's local brightness contours. At 0% the original vertical sort and stagger are unchanged. Flat regions still sort vertically. |
-| Transparency | Appears for transparent images. **Sort through** lets pixels move into clear areas. **Stop at edges** keeps the original cutout boundary during sorting. |
+| Transparency | Appears for transparent images. **Sort through** lets pixels move into clear areas. **Stop at edges** keeps the original cutout boundary and partial opacity during sorting. |
 | Selection | Combines brightness, saturation, target color and edge stops. Region controls where the effect appears. |
 | Order & length | Choose brightness, hue or saturation. Descending reverses the key and preserves ties. Mirror fills each streak from both ends. |
 | Streak range | Sets the lower end of a length range. The upper end is the main Streak length slider. Nearby paths get similar lengths. Shuffle changes this pattern and any partial Progressive coverage. At Off, use Classic lengths. |
@@ -144,11 +206,11 @@ Effects start off. Open **FX → Mix** to see six thumbnails rendered from your 
 - **Preserve transparency** is on by default for GIF. Start with a PNG or WebP that has transparent areas. Pixels below 50% opacity become transparent. All others become opaque. The preview still shows the dark background. Turn this option off to include that background in the GIF. Opaque photos keep their backgrounds.
 - GIF **High** uses up to 256 palette entries per frame with ordered dithering. **Smaller** uses up to 128 without dithering. For smaller files, try 320 px or 10 fps. The editor remembers GIF and video choices separately until you reload.
 - Export regenerates the sort at the requested size and renders every frame. The preview fits the window, so a preview pixel can span several screen pixels. Larger exports have more columns at the same sort width, and can look finer than the preview. Contours are traced again at export resolution, so their exact paths can change. They need one extra four-byte texture per pixel per photo. GPU size and memory limits apply. The maximum supported dimensions are 16,384 pixels per side and 100 megapixels.
-- The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. The Windows distribution is in `tools/` and is included in the runnable backup. Git excludes the binary distribution, generated previews and temporary exports. A fresh Git checkout needs the same verified distribution in the tools folder.
+- The local server verifies the FFmpeg executable against `tools/ffmpeg-provenance.json` before encoding. Git excludes the binary distribution, generated previews and temporary exports. See [first-run setup](#first-run-and-privacy) for a fresh checkout.
 - Export uses a same-origin loopback service with a session token. Temporary files in `.exports/` are removed after completion or cancellation. Abandoned jobs expire after 15 minutes while the server is running. Abrupt shutdowns can leave files behind.
 
 ## Checks
 
 Run `npm run check` and `npm test` from this directory. The tests include real MP4, WebM and GIF encoding and decoding with the local executables.
 
-For the optional UI check, run `node --test tests/inspector.browser.cjs` with Playwright available to Node and Chrome installed. It uses the built-in images and a temporary local server. It checks tab navigation, scroll positions, mask editing, the method picker and opening event controls from the timeline.
+For the optional UI check, run `node --test tests/inspector.browser.cjs` with Playwright available to Node and Chrome installed. It uses the built-in images and a temporary local server. It checks reloads, FX preparation, tab navigation, scroll positions, mask editing, the method picker and opening event controls from the timeline.
